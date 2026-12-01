@@ -1,0 +1,465 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Context parallel vs sequence parallel</title>
+<meta name="description" content="Interactive explainer: sequence parallelism, context parallelism, prefill context parallel (PCP) and decode context parallel (DCP), how they differ and how they compose with tensor parallelism.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css?v=2">
+</head>
+<body>
+<header class="top">
+  <a class="home" href="../" title="All diagrams">←</a>
+  <div class="brand"><b>Context parallel vs sequence parallel</b><span>Sharding the token axis: SP, CP, PCP and DCP</span></div>
+  <button class="icon-btn" id="theme" title="Toggle light / dark" aria-label="Toggle theme">◐</button>
+</header>
+
+<div class="wrap">
+<nav class="toc" id="toc">
+  <a href="#names">1 · Four ideas, two names</a>
+  <a href="#primer">2 · What TP cannot cut</a>
+  <a href="#map">3 · Ownership map</a>
+  <a href="#sp">4 · Sequence parallel</a>
+  <a href="#cp">5 · Context parallel</a>
+  <a href="#pcp">6 · Prefill context parallel</a>
+  <a class="sub" href="#pcp-balance">Round-robin balance</a>
+  <a class="sub" href="#pcp-walk">Forward pass walk-through</a>
+  <a class="sub" href="#pcp-perf">Performance projection</a>
+  <a href="#dcp">7 · Decode context parallel</a>
+  <a class="sub" href="#dcp-layout">KV layout lab</a>
+  <a class="sub" href="#dcp-walk">Decode step walk-through</a>
+  <a class="sub" href="#dcp-lse">LSE merge, live</a>
+  <a class="sub" href="#dcp-knobs">The four knobs</a>
+  <a class="sub" href="#dcp-cap">KV capacity projection</a>
+  <a href="#compose">8 · Composing with TP / EP</a>
+  <a href="#choose">9 · Which one, when</a>
+  <a href="#sources">Sources and caveats</a>
+</nav>
+
+<main>
+<section class="hero">
+  <div class="kicker">Distributed inference explainer</div>
+  <h1>Slicing the token axis: sequence parallel, context parallel, PCP and DCP</h1>
+  <p class="lede">Tensor parallelism cuts a model's <em>weights</em> across GPUs. It never cuts the <em>sequence</em>: every GPU still sees every token and, for some attention designs, stores every token's cache. Sequence parallel and context parallel are the family of techniques that cut along the token axis instead. This page explains what each one is, which problem it solves, and how the two inference variants in AMD's ATOM engine (prefill context parallel and decode context parallel) actually work.</p>
+
+  <div class="tldr">
+    <div class="tl"><b>Sequence parallel (SP)</b><span>Each GPU gets a slice of the tokens for the per-token layers. Attention is handled by re-sharding from tokens to <em>heads</em> (Ulysses), or left to TP (Megatron). Needs ordinary multi-head attention.</span><div class="tagrow"><span class="tag">-sp N</span><span class="tag">all-to-all</span></div></div>
+    <div class="tl"><b>Context parallel (CP)</b><span>The token axis stays sharded <em>through attention too</em>. Each GPU holds some of the queries or some of the keys, and partial results are stitched together.</span><div class="tagrow"><span class="tag">ring attention</span><span class="tag">Megatron CP</span></div></div>
+    <div class="tl"><b>Prefill context parallel (PCP)</b><span>Splits the <em>prompt tokens</em> round-robin over extra GPUs so each does 1/pcp of the prefill. Lowers time-to-first-token on long prompts. Decode is unchanged.</span><div class="tagrow"><span class="tag">-pcp N</span><span class="tag">world = tp × pcp</span></div></div>
+    <div class="tl"><b>Decode context parallel (DCP)</b><span>Splits the <em>KV cache</em> round-robin over the existing TP GPUs so each stores 1/dcp of it. Buys longer contexts and bigger batches for latent-attention (MLA) models.</span><div class="tagrow"><span class="tag">-dcp N</span><span class="tag">world = tp</span></div></div>
+  </div>
+  <div class="callout plain"><b>How to read this page</b>
+    <p>Blue boxes quote or paraphrase what the <a href="https://rocm.docs.amd.com/projects/atom/en/latest/context_parallel_guide.html">ATOM context parallel guide</a> states. Orange boxes are my own reasoning from those statements; they are labelled so you can tell documented behaviour from inference. Every chart marked <em>projection</em> is a simple model you can tune, not a measurement.</p>
+  </div>
+</section>
+
+<!-- ============================================================ 1 -->
+<section id="names">
+<h2><span class="n">01</span>Four ideas that share two names</h2>
+<p>The first obstacle is vocabulary. "Sequence parallel" and "context parallel" are each used for more than one technique, and the training literature and inference engines do not use them the same way. All of them split work along the token (sequence) dimension, which is why the names blur. They differ in <em>which part of a layer</em> sees a sharded sequence and <em>how attention is made to work</em> when no single GPU has all the tokens.</p>
+<div class="tbl-wrap"><table>
+  <tr><th>Name</th><th>Where it comes from</th><th>What is sharded along tokens</th><th>How attention copes</th><th>Main goal</th></tr>
+  <tr><td>Megatron sequence parallel</td><td>Training (NVIDIA Megatron-LM, 2022)</td><td>Only activations in the regions TP leaves replicated: LayerNorm, dropout, residual adds</td><td>It does not need to. Attention and MLP stay tensor-parallel and see the full sequence</td><td>Activation memory</td></tr>
+  <tr><td>Ulysses sequence parallel</td><td>Training (DeepSpeed-Ulysses, 2023); ATOM's <code>-sp</code></td><td>Everything outside attention</td><td>An all-to-all swaps "my tokens, all heads" for "all tokens, my heads"; attention runs head-parallel</td><td>Long sequences with constant per-GPU communication</td></tr>
+  <tr><td>Context parallel (ring attention)</td><td>Training (Ring Attention 2023, Megatron-Core CP)</td><td>Every layer's activations, attention inputs included</td><td>Each GPU keeps its query chunk; key/value chunks travel around a ring</td><td>Very long sequence training</td></tr>
+  <tr><td>Prefill context parallel</td><td>Inference (ATOM <code>-pcp</code>)</td><td>The prompt tokens during prefill</td><td>Local queries attend to a full KV copy that every GPU keeps</td><td>Time to first token</td></tr>
+  <tr><td>Decode context parallel</td><td>Inference (ATOM and vLLM <code>-dcp</code>)</td><td>The KV cache</td><td>Every GPU attends over its KV shard for all heads; a log-sum-exp merge recombines</td><td>KV memory per GPU</td></tr>
+</table></div>
+<p>The shortest accurate statement of the difference: <b>sequence parallel removes the sharded sequence before attention runs (or never shards attention's input at all), while context parallel lets attention itself run on a sharded sequence.</b> Megatron's own documentation draws the line the same way: sequence parallel splits only the dropout and LayerNorm activations, context parallel partitions the inputs of all layers.</p>
+</section>
+
+<!-- ============================================================ 2 -->
+<section id="primer">
+<h2><span class="n">02</span>What a forward pass costs, and what tensor parallel cannot cut</h2>
+<p>Everything below depends on two facts about serving a transformer, so here they are without shortcuts.</p>
+<h3>Two phases with different cost shapes</h3>
+<div class="tbl-wrap"><table>
+  <tr><th></th><th>Prefill</th><th>Decode</th></tr>
+  <tr><td>What happens</td><td>All N prompt tokens go through the model in one pass. Their keys and values are written to the KV cache.</td><td>One new token per sequence per step. It attends to every cached token, then its own key/value is appended.</td></tr>
+  <tr><td>Per-token layers (projections, MLP or MoE, norms)</td><td>N tokens of work</td><td>1 token of work</td></tr>
+  <tr><td>Attention</td><td>Every token against all earlier tokens: about N²/2 pairs. With sparse attention the attention itself is N × top-k, but the <em>indexer</em> that picks the top-k still scores all N²/2 pairs.</td><td>1 query against N cached tokens</td></tr>
+  <tr><td>Memory that grows</td><td>Activations for N tokens</td><td>KV cache: N tokens × layers × bytes per token, for every concurrent sequence</td></tr>
+  <tr><td>User-visible metric</td><td>Time to first token (TTFT)</td><td>Time per output token (TPOT)</td></tr>
+</table></div>
+<p>So prefill is a <em>compute</em> problem that grows with the prompt, and decode is mostly a <em>memory</em> problem that grows with context length times batch size. That is why there are two different context-parallel modes, one per phase.</p>
+
+<h3>What tensor parallel does</h3>
+<p>Tensor parallel (TP) with <code>-tp 8</code> gives each GPU one eighth of every large weight matrix. A column-parallel layer splits its output dimension, so each GPU computes one eighth of the output features. A row-parallel layer splits its input dimension, and the eight partial results are summed with an all-reduce. In attention the split falls on heads: with 128 heads and TP8, each GPU owns 16 heads.</p>
+<p>Notice what was divided: weights, and with them the multiply work per token. What was <em>not</em> divided is the number of tokens. All eight GPUs still process all N prompt tokens. Three consequences follow, and each one is the motivation for one of the techniques on this page.</p>
+<ol>
+  <li><b>Work that TP does not shard is repeated in full on every GPU.</b> Norms, small replicated projections, routing, and any step that scores tokens against tokens without a head dimension run N tokens' worth on each of the eight GPUs. As N grows these replicated costs become the bottleneck, and adding TP ranks does nothing for them. This is what prefill context parallel attacks.</li>
+  <li><b>Activations between TP blocks are full-size on every GPU.</b> In training this multiplies activation memory by the TP degree. This is what Megatron's sequence parallel attacks.</li>
+  <li><b>The KV cache is only divided if it has a head dimension to divide.</b> With ordinary multi-head attention each GPU caches its own heads' keys and values, so KV memory per GPU is 1/tp. With Multi-head Latent Attention (MLA, used by DeepSeek-V3/R1 and relatives) the cache holds a single compressed latent per token from which <em>every</em> head's key and value are rebuilt. There is no head dimension, so every TP rank stores the whole cache. This is what decode context parallel attacks.</li>
+</ol>
+<div class="callout"><b>From the guide</b>
+  <p>"With MLA … the KV is a single latent head, so Tensor Parallel cannot shard it — every TP rank holds the full KV cache and repeats the full decode attention. KV memory therefore does not shrink with TP, capping context length and batch size."</p>
+</div>
+<div class="callout infer"><b>Related detail worth knowing</b>
+  <p>The same replication appears for grouped-query attention whenever the model has fewer KV heads than TP ranks. ATOM's distributed guide says its <code>QKVParallelLinear</code> replicates KV heads when <code>num_kv_heads &lt; tp_size</code>. So "TP divides the KV cache" is true only while there are at least as many KV heads as ranks.</p>
+</div>
+</section>
+
+<!-- ============================================================ 3 -->
+<section id="map">
+<h2><span class="n">03</span>The ownership map: who does what, for which token</h2>
+<p>A single picture separates all of these schemes. Take 16 tokens, 8 attention heads and 4 GPUs. For each scheme ask three questions: who runs the per-token layers for token <i>t</i>, who computes attention for the pair (token, head), and who stores token <i>t</i> in the KV cache. Switch between schemes and watch the stripes turn from horizontal (split by head) to vertical (split by token).</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Interactive</span><b>Ownership map, 4 GPUs</b></div>
+  <div class="controls"><div id="map-seg"></div></div>
+  <div class="legend" id="map-legend"></div>
+  <div id="map-svg"></div>
+  <div class="note" id="map-note"></div>
+</div>
+</section>
+
+<!-- ============================================================ 4 -->
+<section id="sp">
+<h2><span class="n">04</span>Sequence parallel</h2>
+<h3>Megatron sequence parallel: shrink the replicated activations</h3>
+<p>This is the original meaning, from training. Inside a TP attention or MLP block each GPU works on a slice of the hidden dimension. Between those blocks sit LayerNorm, dropout and the residual add, which are not tensor-parallel: after the all-reduce every GPU holds an identical full-size activation tensor of shape [sequence × hidden]. With eight GPUs that tensor exists eight times.</p>
+<p>Sequence parallel keeps only a 1/P slice of the sequence on each GPU in those regions. The all-reduce that closed each TP block is replaced by a <b>reduce-scatter</b> (sum the partial results, but hand each GPU only its sequence slice), and an <b>all-gather</b> before the next TP block rebuilds the full sequence that the block needs. An all-reduce is internally a reduce-scatter followed by an all-gather, so the bytes on the wire are the same; the two halves have just been moved apart, and the memory in between is divided by P.</p>
+<p>Implication to hold on to: attention never sees a sharded sequence here. This technique saves <em>activation memory in training</em>. It does not reduce attention compute, does not touch the KV cache, and is not what ATOM's <code>-sp</code> flag means.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Interactive</span><b>Activations held by each GPU across one layer</b></div>
+  <div class="controls"><div id="msp-seg"></div></div>
+  <div id="msp-svg"></div>
+  <div class="note" id="msp-note"></div>
+</div>
+
+<h3>Ulysses sequence parallel: swap tokens for heads around attention</h3>
+<p>DeepSpeed-Ulysses goes further. Each of P GPUs holds a contiguous N/P slice of the sequence and runs <em>all</em> per-token work for that slice with the full weights. Attention is the one place a token needs the other tokens, so right before it the GPUs perform an <b>all-to-all</b>: each GPU sends away most of what it has and receives, for one group of heads, the queries, keys and values of the <em>entire</em> sequence. Now each GPU can run completely ordinary attention for its H/P heads over all N tokens. A second all-to-all turns the result back into "my tokens, all heads".</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Animation</span><b>The Ulysses all-to-all, 4 GPUs</b></div>
+  <p class="fig-sub">Each cell is the Q/K/V data for one (token, head). Colour = the GPU currently holding it.</p>
+  <div class="stepper"><button class="btn" id="uly-prev">← Back</button><button class="btn primary" id="uly-next">Next →</button><div class="dots" id="uly-dots"></div><span class="step-n" id="uly-n"></span></div>
+  <div id="uly-svg"></div>
+  <div class="note" id="uly-note"></div>
+</div>
+<p>What this implies in practice:</p>
+<ul>
+  <li><b>It needs real heads, and enough of them.</b> The head count must divide evenly across the ranks. A latent-attention model whose cache is one shared latent has no per-head keys to deal out.</li>
+  <li><b>The KV cache ends up head-sharded.</b> Each GPU stores H/P heads for all tokens, so KV memory per GPU is 1/P, exactly as with TP on a multi-head model.</li>
+  <li><b>Attention compute is divided by heads, per-token compute by tokens.</b> Both fall to 1/P per GPU.</li>
+  <li><b>Communication per GPU stays flat</b> when sequence length and GPU count grow together, because each GPU sends about N/P tokens' worth of data per all-to-all. That property is what Ulysses was designed for.</li>
+</ul>
+<div class="callout"><b>From the ATOM distributed guide</b>
+  <p><code>-sp N</code> "split[s] each batch's tokens across GPUs (Ulysses)". It requires <code>-tp 1</code>, no pipeline parallel, no DP, no EP, no TBO, no speculative decoding, and multi-head attention "with heads divisible across the ranks". It is validated only on MiniMax-M3 MXFP4 at SP4. It uses all-to-all plus all-gather / reduce-scatter. It runs on the same rank dimension as PCP, so <code>-sp</code> and <code>-pcp</code> cannot be combined (startup refuses).</p>
+</div>
+</section>
+
+<!-- ============================================================ 5 -->
+<section id="cp">
+<h2><span class="n">05</span>Context parallel: keep the sequence sharded inside attention</h2>
+<p>Context parallel is what you get when you refuse to un-shard. Attention for a query is a weighted average of values, with weights from a softmax over all keys. That computation can be split two ways without changing its result:</p>
+<ul>
+  <li><b>Split the queries.</b> Each query's output is independent of every other query's output. If a GPU has only some of the queries, it can finish them alone, <em>provided it can read all the keys and values</em>. This is the prefill direction.</li>
+  <li><b>Split the keys.</b> One query's softmax runs over all keys, but a softmax over a union of key sets can be rebuilt exactly from the partial results on each set plus one extra number per set, the log-sum-exp of its scores. This is the decode direction, and section 7 demonstrates it with live numbers.</li>
+</ul>
+<p>The training version (ring attention, Megatron-Core's context parallelism) shards every layer's activations into contiguous chunks. In attention each GPU keeps its own query chunk and the key/value chunks are passed around a ring until every query chunk has met every key/value chunk. It exists to train on sequences too long for one GPU's activation memory.</p>
+<p>ATOM's two inference modes use the same two ideas, but each is specialised for one phase and one bottleneck:</p>
+<div class="tbl-wrap"><table>
+  <tr><th></th><th>Prefill context parallel</th><th>Decode context parallel</th></tr>
+  <tr><td>What is sharded</td><td>Prompt tokens, as queries</td><td>KV cache rows, as keys</td></tr>
+  <tr><td>Rule</td><td>token i → rank i mod pcp</td><td>token i → rank i mod dcp</td></tr>
+  <tr><td>KV cache per GPU</td><td>Full copy on every rank</td><td>1/dcp</td></tr>
+  <tr><td>GPUs</td><td>Adds them: world = tp × pcp</td><td>Reuses TP ranks: world = tp, tp divisible by dcp</td></tr>
+  <tr><td>Phase affected</td><td>Prefill only; decode untouched</td><td>Decode, and the KV writes during prefill</td></tr>
+  <tr><td>Bottleneck removed</td><td>Sequence-length work that TP replicates</td><td>KV memory that TP replicates</td></tr>
+  <tr><td>Models in the guide</td><td>DeepSeek-V4 only</td><td>MLA models: DeepSeek-V3 / R1, V3.2-Exp (sparse), GLM-5.2, Kimi-K3 (MLA layers)</td></tr>
+</table></div>
+<div class="callout"><b>From the guide</b><p>"They target opposite phases and can be used independently." Combined PCP + DCP use is listed as "not validated here".</p></div>
+</section>
+
+<!-- ============================================================ 6 -->
+<section id="pcp">
+<h2><span class="n">06</span>Prefill context parallel (PCP)</h2>
+<h3>The problem</h3>
+<p>You have 8 GPUs and long prompts. The default is <code>-tp 8</code>. Each GPU holds one eighth of the weights and processes all N tokens. The work that TP shards gets eight times faster. The work it does not shard is done eight times over, once per GPU, at full length. The guide singles out one such cost for DeepSeek-V4: the sparse-attention indexer, which scores every query token against all history to choose which tokens to attend to.</p>
+<div class="callout"><b>From the guide</b>
+  <p>"For long-context serving, prefill is bottlenecked on the sequence dimension: the DSA indexer scores every query against all history, and that cost grows with sequence length and is replicated across Tensor-Parallel ranks. Plain TP shards weights/heads/experts, not tokens, so it cannot reduce this cost."</p>
+</div>
+<h3>The idea</h3>
+<p>Spend some GPUs on a second, independent dimension. With <code>-tp 4 -pcp 2</code> the eight GPUs form two groups of four. Inside a group the weights are split four ways as usual. Across groups the <em>prompt tokens</em> are split: group 0 takes tokens 0, 2, 4…, group 1 takes tokens 1, 3, 5…. Each GPU now pushes only N/2 tokens through attention, the indexer, the compressor and the MoE.</p>
+<pre><code>pcp = 2, prefill tokens: 0 1 2 3 4 5
+  GPU (pcp rank 0):  0   2   4      ← each GPU processes 1/pcp of the tokens
+  GPU (pcp rank 1):    1   3   5
+Full KV is kept on every rank; the 1/pcp outputs are all-gathered back to the
+full sequence before the LM head. Decode runs as usual (no split).</code></pre>
+<p>What you gave up: TP went from 8 to 4, so each GPU now carries a quarter of the dense weights instead of an eighth, and the weight-sharded work per token costs twice as much per GPU. What you gained: every GPU handles half the tokens. For work TP was sharding these cancel exactly (twice the cost per token, half the tokens). For work TP was <em>replicating</em>, the token halving is pure gain. PCP therefore wins precisely to the extent that prefill time is dominated by replicated, sequence-length work.</p>
+
+<h3 id="pcp-balance">Why round-robin and not contiguous halves?</h3>
+<p>Attention is causal: token <i>i</i> looks at tokens 0…i. Late tokens have far more history than early ones. If rank 0 took the first half of the prompt and rank 1 the second half, rank 1 would get roughly three quarters of all token pairs, and since the step finishes only when the slowest rank finishes, two GPUs would give a 1.33× speedup instead of 2×. Dealing tokens out like cards gives every rank an almost identical mix of early and late tokens.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Simulation</span><b>Causal work per rank: contiguous vs round-robin</b></div>
+  <p class="fig-sub">Each square is one (query, key) pair that causal attention, or the indexer, must score. Colour = the rank that owns the query.</p>
+  <div class="controls">
+    <span class="ctl">Split <div id="bal-split"></div></span>
+    <span class="ctl">Ranks <div id="bal-p"></div></span>
+  </div>
+  <div class="two">
+    <div id="bal-svg"></div>
+    <div><div class="bars" id="bal-bars"></div><div class="stats" id="bal-stats"></div></div>
+  </div>
+</div>
+
+<h3 id="pcp-walk">One prefill pass, step by step</h3>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Walk-through</span><b>Where the tokens and the KV live during a PCP prefill</b></div>
+  <div class="controls">
+    <span class="ctl">pcp <div id="pw-p"></div></span>
+    <span class="ctl">MoE merge <div id="pw-merge"></div></span>
+  </div>
+  <div class="stepper"><button class="btn" id="pw-prev">← Back</button><button class="btn primary" id="pw-next">Next →</button><div class="dots" id="pw-dots"></div><span class="step-n" id="pw-n"></span></div>
+  <div id="pw-svg"></div>
+  <div class="note" id="pw-note"></div>
+</div>
+<div class="callout infer"><b>My reading</b>
+  <p>The guide says the full KV is "kept on every rank (all-gathered as needed), so the attention kernels are unchanged". It does not spell out the order inside a layer. The walk-through shows the simplest order consistent with that sentence: each rank produces KV entries for its own tokens, those are all-gathered so every rank has every token's entry, and then each rank's queries attend to the full set.</p>
+</div>
+
+<h3>The MoE choice: <code>ATOM_PCP_MOE_MERGE</code></h3>
+<p>A second consequence of going from TP8 to TP4 × PCP2 is weight memory. Two PCP groups means two copies of everything TP-sharded. For a model whose parameters are overwhelmingly MoE experts, that would double the per-GPU expert memory. The merge switch decides what to do about it.</p>
+<div class="tbl-wrap"><table>
+  <tr><th>Value</th><th>What happens to the MoE</th><th>Cost</th><th>Use when</th></tr>
+  <tr><td>1 (default)</td><td>PCP is folded into the expert sharding, so experts are split across all tp × pcp GPUs. Each rank routes its local tokens, then the routed rows (hidden state plus top-k expert ids and weights) are gathered to the full sequence inside the fused MoE, and the experts' output is reduce-scattered back. The shared expert runs on the local shard only.</td><td>One gather and one reduce-scatter per MoE layer</td><td>Most deployments; expert memory per GPU stays as low as with TP8</td></tr>
+  <tr><td>0</td><td>Each GPU runs the MoE on its own 1/pcp of the tokens with no extra communication. Expert weights are replicated across PCP ranks.</td><td>Expert memory per GPU is pcp× higher</td><td>You have memory headroom and want zero added MoE communication</td></tr>
+</table></div>
+<h4>Hiding that communication: TBO</h4>
+<p>Two-batch overlap (<code>--enable-tbo</code>) splits a step's work into two micro-batches so that while one is waiting on the MoE gather / reduce-scatter, the other is computing. Under PCP the split is on request boundaries (each micro-batch is a whole subset of requests), which means a step must contain at least two whole sequences for the overlap to happen. Per the guide it only applies to prefill, only with merge = 1, and only with <code>-tp 1</code> (so all eight GPUs go to PCP: <code>-tp 1 -pcp 8</code>). The guide reports almost no gain on MI300X-class hardware (gfx942) and a real speedup on MI355X-class (gfx950).</p>
+
+<h3>Scheduler settings that silently defeat PCP</h3>
+<ul>
+  <li><b>Chunked prefill is on by default.</b> It feeds a long prompt in pieces over several steps. PCP then has fewer tokens to split per step, and TBO never sees two whole sequences in one step. Disable it (<code>--no-enable_chunked_prefill</code>) or enlarge the chunk.</li>
+  <li><b><code>--max-num-batched-tokens</code> defaults to 16384.</b> A 32K prompt cannot fit in one step. Raise it to at least the input length (the guide suggests 131072; twice the input length for TBO's balanced split).</li>
+</ul>
+
+<h3 id="pcp-perf">Performance: what was reported, and a model you can tune</h3>
+<div class="stats">
+  <div class="stat good"><div class="k">Mean TTFT, <code>-tp 4 -pcp 2</code> vs <code>-tp 8</code></div><div class="v">35–43% lower</div><div class="s">Reported in ROCm/ATOM#1220, 8× MI300X / MI300A / MI325X, long prefill</div></div>
+  <div class="stat good"><div class="k">Throughput, same comparison</div><div class="v">up to ~49% higher</div><div class="s">Same source. "Actual gains depend on model, sequence length, and hardware."</div></div>
+  <div class="stat"><div class="k">Ceiling for pcp = 2</div><div class="v">50%</div><div class="s">Halving the tokens per GPU cannot more than halve the time</div></div>
+</div>
+<div class="callout infer"><b>What those numbers imply</b>
+  <p>Call S the part of the TP8 prefill step that TP is successfully dividing, and U everything else (replicated compute and token-proportional communication). Moving to TP4 × PCP2 leaves S unchanged (twice the cost per token, half the tokens) and halves U. A 35–43% total reduction therefore means U was at least 70–86% of the TP8 step time, before subtracting whatever PCP's own communication costs. In other words: on that workload, the large majority of an 8-GPU prefill step was work that tensor parallelism was not helping with.</p>
+</div>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Projection</span><b>Prefill time vs prompt length</b></div>
+  <p class="fig-sub">Model: time(N) = [ shardable × (8 / tp) + replicated-linear + replicated-quadratic × (N / 32K) ] × (N / 32K) / pcp + PCP overhead. All values are relative to TP8 at 32K tokens = 1.0. Assumes ideal TP scaling.</p>
+  <div class="controls">
+    <label class="ctl">Not helped by TP, at TP8 / 32K <input type="range" id="pp-u" min="40" max="95" value="82"><output id="pp-u-o"></output></label>
+    <label class="ctl">of which grows as N² <input type="range" id="pp-q" min="0" max="90" value="35"><output id="pp-q-o"></output></label>
+    <label class="ctl">PCP overhead per doubling <input type="range" id="pp-x" min="0" max="12" value="3"><output id="pp-x-o"></output></label>
+  </div>
+  <div class="stats" id="pp-stats"></div>
+  <div class="two">
+    <div><p class="chart-t">Relative prefill time</p><p class="chart-s">Lower is better. 1.0 = TP8 at 32K tokens.</p><div class="chart" id="pp-c1"></div></div>
+    <div><p class="chart-t">Prefill time saved vs TP8</p><p class="chart-s">Shaded band = the 35–43% reported for tp4 · pcp2.</p><div class="chart" id="pp-c2"></div></div>
+  </div>
+</div>
+
+<h3>The decode side of the trade</h3>
+<p>PCP shards only prefill. In decode every rank keeps the full KV and runs normally, which the guide describes as running "redundantly across the PCP ranks". The guide warns that for long outputs "PCP can hurt TPOT". It does not say by how much. The natural reading is that the eight GPUs of <code>-tp 4 -pcp 2</code> decode roughly like a TP4 system rather than a TP8 one, since the PCP dimension contributes nothing to decode; the projection below assumes exactly that and lets you set how much of decode time TP was dividing.</p>
+<p>Whether that matters depends on how much of a request's GPU time is prefill. The projection below adds a decode cost to the prefill model. Replace the placeholder inputs with your own TP8 measurements.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Projection</span><b>GPU time per request vs output length</b></div>
+  <p class="fig-sub">Per request: prefill time + output tokens × (decode step time ÷ sequences decoded together). TP8 prefill and TPOT inputs are placeholders, not measurements. Prefill saving comes from the model above at the chosen prompt length.</p>
+  <div class="controls">
+    <label class="ctl">Prompt length <select id="pe-n"><option value="8192">8K</option><option value="16384">16K</option><option value="32768" selected>32K</option><option value="65536">64K</option><option value="131072">128K</option></select></label>
+    <label class="ctl">TP8 prefill at 32K (s) <input type="number" id="pe-t" value="8" min="0.1" step="0.5"></label>
+    <label class="ctl">TP8 decode step (ms) <input type="number" id="pe-d" value="30" min="1" step="1"></label>
+    <label class="ctl">Decode batch <input type="range" id="pe-b" min="1" max="64" value="16"><output id="pe-b-o"></output></label>
+    <label class="ctl">Decode time TP divides <input type="range" id="pe-s" min="0" max="80" value="25"><output id="pe-s-o"></output></label>
+  </div>
+  <div class="stats" id="pe-stats"></div>
+  <div class="chart" id="pe-c"></div>
+</div>
+</section>
+
+<!-- ============================================================ 7 -->
+<section id="dcp">
+<h2><span class="n">07</span>Decode context parallel (DCP)</h2>
+<h3>The problem</h3>
+<p>In DeepSeek-V3 / R1 each token's cache entry in each layer is one latent vector: 512 compressed dimensions plus 64 rotary-position dimensions shared by all 128 heads. That is far smaller than caching 128 heads of keys and values, which is the whole point of MLA. The price is that the entry cannot be dealt out by head. Under <code>-tp 8</code> all eight GPUs store all of it, so only one GPU's worth of free memory is really available for KV, and the other seven hold copies.</p>
+<h3>The idea</h3>
+<p>Deal the cache out by <em>token</em> instead. Token <i>i</i> is stored only on rank <i>i mod dcp</i>. With <code>-tp 8 -dcp 8</code> each GPU stores one eighth of the cache. No GPUs are added: DCP is a way of grouping the TP ranks you already have, which is why the rule is <code>tp % dcp == 0</code>. <code>-tp 8 -dcp 2</code> makes four DCP groups of two ranks each.</p>
+<pre><code>dcp = 2, KV tokens: 0 1 2 3 4 5
+  GPU (dcp rank 0):  0   2   4      ← each GPU keeps 1/dcp of the KV cache
+  GPU (dcp rank 1):    1   3   5
+Decode: all-gather Q (all heads) → each rank runs attention over its local
+1/dcp KV (returns LSE) → LSE-correct + reduce-scatter combines the partial
+outputs back to each rank's head slice.</code></pre>
+<p>This creates a new problem that the rest of this section is about. Under TP, rank <i>r</i> owns a slice of the heads and used to be able to finish attention for those heads alone, because it had every token's cache entry. Now the tokens its heads need are scattered over the whole DCP group. Nobody can finish any head alone.</p>
+
+<h3 id="dcp-layout">KV layout lab</h3>
+<p>The default interleave deals single tokens. <code>interleave_size</code> S deals runs of S consecutive tokens: token <i>i</i> lives on rank <code>(i // S) % W</code> at local slot <code>(i // (S·W)) · S + i % S</code>. Hover a token to see where it lands, and append decoded tokens to see that the shards stay balanced as the sequence grows.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Interactive</span><b>Where does token i live?</b></div>
+  <div class="controls">
+    <span class="ctl">dcp (W) <div id="kl-w"></div></span>
+    <span class="ctl">interleave (S) <div id="kl-s"></div></span>
+    <button class="btn" id="kl-add">+ 1 decoded token</button><button class="btn" id="kl-reset">Reset</button>
+  </div>
+  <div id="kl-svg"></div>
+  <div class="note" id="kl-note"></div>
+</div>
+<div class="callout"><b>From the guide: block bookkeeping</b>
+  <p>Blocks are allocated as <em>virtual blocks</em> of <code>block_size × dcp</code> global tokens. One block id, shared by all ranks, maps on each rank to that rank's own physical block of <code>block_size</code> interleaved tokens. So one block-table entry covers dcp× more tokens, and a sequence needs dcp× fewer entries. S &gt; 1 must divide the KV block size, needs dcp &gt; 1, and is incompatible with speculative decode.</p>
+</div>
+
+<h3 id="dcp-walk">One decode step, step by step</h3>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Walk-through</span><b>DCP decode attention, tp = 4, dcp = 4, 8 heads, 12 cached tokens</b></div>
+  <div class="controls"><span class="ctl">Query replication (QREP) <div id="dw-q"></div></span></div>
+  <div class="stepper"><button class="btn" id="dw-prev">← Back</button><button class="btn primary" id="dw-next">Next →</button><div class="dots" id="dw-dots"></div><span class="step-n" id="dw-n"></span></div>
+  <div id="dw-svg"></div>
+  <div class="note" id="dw-note"></div>
+</div>
+<div class="callout infer"><b>What "1/dcp of the attention work" does and does not mean</b>
+  <p>The guide says each GPU "stores only 1/dcp of the KV and does 1/dcp of the decode attention work". The first half is exact. For the second half, count using the guide's own head numbers: Kimi-K3 at TP8 owns 12 heads per rank and DCP8 gathers 96. So a rank that used to compute 12 heads × N tokens now computes 96 heads × N/8 tokens, the same number of (head, token) products. What does fall to 1/dcp is the number of <em>cache rows each GPU reads</em>. Decode attention at long context is largely limited by reading the cache from memory, so that is the part that gets cheaper; the arithmetic per row gets dcp× wider. Treat DCP as a memory technique first and a decode-speed technique second.</p>
+</div>
+
+<h3 id="dcp-lse">Why the merge is exact: log-sum-exp, with live numbers</h3>
+<p>Attention output for one query and one head is <span class="mono">out = Σ<sub>j</sub> p<sub>j</sub> · v<sub>j</sub></span> with <span class="mono">p<sub>j</sub> = exp(s<sub>j</sub>) / Σ<sub>k</sub> exp(s<sub>k</sub>)</span>, where <span class="mono">s<sub>j</sub></span> is the score against cached token <i>j</i>. A rank that holds only some tokens can compute a softmax over just those tokens. That local result is wrong on its own, because its denominator is missing the other ranks' tokens. But if each rank also reports the log of its own denominator, the correct answer falls out:</p>
+<div class="math">rank r:   lse_r = log Σ_{j on r} exp(s_j)        out_r = Σ_{j on r} softmax_local(s)_j · v_j
+merge:    LSE   = log Σ_r exp(lse_r)             w_r   = exp(lse_r − LSE)
+          out   = Σ_r w_r · out_r</div>
+<p>The weight <span class="mono">w<sub>r</sub></span> is exactly the share of the total attention probability that falls on rank <i>r</i>'s tokens. The demo below draws random scores and values, runs both the single-GPU computation and the sharded one, and compares them.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Simulation</span><b>Sharded softmax attention, recombined</b></div>
+  <div class="controls">
+    <span class="ctl">dcp <div id="lse-w"></div></span>
+    <label class="ctl">Score spread <input type="range" id="lse-t" min="5" max="40" value="18"><output id="lse-t-o"></output></label>
+    <button class="btn primary" id="lse-roll">New random scores</button>
+  </div>
+  <p class="chart-t">Global attention probability per cached token</p><p class="chart-s">Bar colour = the rank storing that token. This is what one GPU with the whole cache would compute.</p>
+  <div id="lse-svg"></div>
+  <div class="tbl-wrap"><table id="lse-tbl"></table></div>
+  <div class="stats" id="lse-stats"></div>
+</div>
+
+<h3 id="dcp-knobs">The four DCP knobs</h3>
+<p>The step-by-step above is the original scheme. Each decode step and each layer pays for an all-gather of Q and a two-collective merge. Three of the four <code>--dcp-config</code> keys exist to shrink that, and they default to on.</p>
+<div class="tbl-wrap"><table>
+  <tr><th>Key</th><th>Default</th><th>What it changes</th><th>What it costs</th></tr>
+  <tr><td>enable_query_replication</td><td>true</td><td>At load time each rank gets the query projection for the whole group's heads, so it produces all the Q it needs locally. The per-step all-gather of Q disappears.</td><td>Extra weights shrink the KV pool. Measured on DeepSeek-R1 tp8/dcp8: 235,016 → 221,020 blocks (about 6% fewer; the guide rounds to "roughly 5%"). Auto-disabled for dcp = 1 and for mxfp4 weights.</td></tr>
+  <tr><td>enable_project_before_merge</td><td>true</td><td>Applies the value up-projection before the merge instead of after. The merge is a per-(token, head) scalar weighting and a sum, the projection is linear per head, so the order does not change the result, but the merge now carries <code>v_head_dim</code> numbers per head instead of <code>kv_lora_rank</code>.</td><td>A group-wide copy of the value projection weights, gathered at load time.</td></tr>
+  <tr><td>comm_backend</td><td>"auto"</td><td>How partial results are exchanged. <code>ag_rs</code>: all-gather the LSEs, correct locally, reduce-scatter the outputs (2 collectives). <code>a2a</code>: one all-to-all with the LSE packed next to the output (1). <code>mailbox</code>: decode only, a single kernel that writes into peers' IPC-mapped buffers (no collective launch).</td><td>Same bytes on the wire; what is saved is launches and synchronisation. Results are mathematically equivalent but not bitwise identical (different summation order).</td></tr>
+  <tr><td>interleave_size</td><td>1</td><td>Tokens per run in the round-robin (previous lab).</td><td>S &gt; 1 is incompatible with speculative decode.</td></tr>
+</table></div>
+<div class="callout"><b>From the guide: an A/B trap</b><p>Because three keys default to the new behaviour, "a control run that wants the old path must say so explicitly — passing nothing re-runs the new configuration, which silently turns an A/B into a no-op."</p></div>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Calculator</span><b>Per-layer decode communication under DCP</b></div>
+  <p class="fig-sub">Counts follow the guide's description of what is exchanged. Head counts and value dimensions are the guide's; DeepSeek-R1's latent rank (512) and value head size (128) are from its public config.</p>
+  <div class="controls">
+    <label class="ctl">Model <select id="kn-m"><option value="r1">DeepSeek-R1 / V3 (128 heads)</option><option value="glm">GLM-5.2 (64 heads)</option></select></label>
+    <span class="ctl">tp <div id="kn-tp"></div></span>
+    <span class="ctl">dcp <div id="kn-dcp"></div></span>
+    <label class="chk"><input type="checkbox" id="kn-q" checked> QREP</label>
+    <label class="chk"><input type="checkbox" id="kn-p" checked> Project before merge</label>
+    <span class="ctl">Backend <div id="kn-b"></div></span>
+  </div>
+  <div class="stats" id="kn-stats"></div>
+  <div class="bars" id="kn-bars"></div>
+</div>
+
+<h3 id="dcp-cap">KV capacity: the reason DCP exists</h3>
+<p>The arithmetic is short. Per token, DeepSeek-R1 caches 576 numbers in each of 61 layers. With an fp8 cache that is 576 × 61 = 35,136 bytes, about 34 KiB per token; with bf16 twice that. A 128K-token conversation is about 4.5 GB in fp8. Without DCP that 4.5 GB sits on <em>each</em> of the eight GPUs. With DCP8 it is 0.56 GB per GPU.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Projection</span><b>How many sequences fit?</b></div>
+  <p class="fig-sub">Capacity = (GPU memory × utilisation − weights per GPU) ÷ (KV bytes per token ÷ dcp). Pure arithmetic from the inputs; it ignores activation memory, fragmentation and block rounding.</p>
+  <div class="controls">
+    <label class="ctl">GPU memory <select id="cap-g"><option value="192" selected>192 GB (MI300X)</option><option value="256">256 GB (MI325X)</option><option value="288">288 GB (MI355X)</option></select></label>
+    <label class="ctl">Weights per GPU (GB) <input type="number" id="cap-w" value="86" min="0" step="1"></label>
+    <label class="ctl">Utilisation <input type="range" id="cap-u" min="70" max="98" value="90"><output id="cap-u-o"></output></label>
+    <span class="ctl">KV dtype <div id="cap-d"></div></span>
+    <label class="ctl">Context per sequence <select id="cap-l"><option value="8192">8K</option><option value="32768" selected>32K</option><option value="65536">64K</option><option value="131072">128K</option></select></label>
+    <label class="chk"><input type="checkbox" id="cap-q" checked> QREP (−6% pool)</label>
+  </div>
+  <div class="stats" id="cap-stats"></div>
+  <p class="chart-t">Concurrent sequences that fit, by context length</p><p class="chart-s">Both axes logarithmic. DeepSeek-R1, tp = 8.</p>
+  <div class="chart" id="cap-c"></div>
+</div>
+
+<h3>Prefill under DCP</h3>
+<p>DCP is named for decode but also changes how prefill writes and reads the cache. New tokens' entries are written through a slot mapping that is −1 for tokens the rank does not own, so each rank silently drops the rows that belong elsewhere. When a prefill chunk needs context that is already cached (prefix caching, or the earlier chunks of a chunked prefill), each rank gathers its local compressed entries, the group all-gathers them, they are reordered back to per-sequence layout, and attention over that context produces an output and an LSE. That is then LSE-merged with the attention over the new tokens themselves. It is the same merge as in decode, used across "cached prefix" and "new suffix" instead of across ranks.</p>
+
+<h3>Where DCP gets complicated</h3>
+<ul>
+  <li><b>Speculative decode.</b> Verifying several draft tokens at once means a query length above 1 with a causal mask among the draft tokens. Under round-robin sharding the kernel sees rank-local positions, but the mask must be applied on global positions. Dense MLA uses a dedicated round-robin kernel for this, available on gfx950 only; on gfx942 the combination is rejected at startup because the fallback would silently give wrong output.</li>
+  <li><b>Gathered head width.</b> A rank's kernel now sees heads-per-rank × dcp heads. The MLA decode kernel natively handles 16, 32, 64 or 128. Kimi-K3 has 96 heads, so its gathered widths (24, 48, 96) are padded to 32, 64, 128 inside the kernel call, after the gather and before the merge, so the padding costs no communication.</li>
+  <li><b>Hybrid models.</b> Kimi-K3 has 24 MLA layers and 69 linear-attention (KDA) layers whose state is a fixed-size per-request recurrence, not a paged cache. DCP shards only the MLA layers' cache, so the memory it frees is the MLA share only.</li>
+</ul>
+</section>
+
+<!-- ============================================================ 8 -->
+<section id="compose">
+<h2><span class="n">08</span>Composing with tensor and expert parallelism</h2>
+<p>The dimensions are independent in what they cut, but they compete for the same eight GPUs. PCP multiplies the world size; DCP subdivides it. Build a configuration and see what each GPU ends up holding and whether ATOM would accept it.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Builder</span><b>8-GPU world builder</b></div>
+  <div class="controls">
+    <span class="ctl">tp <div id="wb-tp"></div></span>
+    <span class="ctl">pcp <div id="wb-pcp"></div></span>
+    <span class="ctl">dcp <div id="wb-dcp"></div></span>
+    <span class="ctl">PCP MoE merge <div id="wb-m"></div></span>
+  </div>
+  <pre><code id="wb-cli"></code></pre>
+  <div class="msgs" id="wb-msgs"></div>
+  <div class="gpus" id="wb-gpus"></div>
+  <div class="legend"><span><i style="background:var(--r0)"></i>dense weights held</span><span><i style="background:var(--r6)"></i>MoE expert weights held</span><span><i style="background:var(--r2)"></i>KV cache held</span><span><i style="background:var(--r1)"></i>prompt tokens processed in prefill</span></div>
+</div>
+<div class="tbl-wrap"><table>
+  <tr><th>Combination</th><th>Status in the guides</th></tr>
+  <tr><td>TP × PCP</td><td>Supported, tp × pcp ≤ 8, single node. DeepSeek-V4 only.</td></tr>
+  <tr><td>PCP + EP</td><td>Composes. With merge = 1 the experts are sharded across all tp × pcp ranks.</td></tr>
+  <tr><td>PCP + TBO</td><td>Prefill only, merge = 1 and <code>-tp 1</code> only. With tp &gt; 1 it may hang.</td></tr>
+  <tr><td>PCP + DP-attention</td><td>Not supported; raises at startup.</td></tr>
+  <tr><td>PCP + SP</td><td>Mutually exclusive: both use the same rank dimension.</td></tr>
+  <tr><td>PCP + multi-node TP</td><td>Rejected.</td></tr>
+  <tr><td>TP + DCP</td><td>Supported when tp % dcp == 0. MLA models. Works with prefix caching, chunked prefill, fp8 KV (per-tensor scale).</td></tr>
+  <tr><td>DCP + speculative decode</td><td>gfx950 only; token-level interleave only.</td></tr>
+  <tr><td>DCP + PCP</td><td>"Independent dimensions (different phases); combined use not validated here."</td></tr>
+  <tr><td>SP</td><td><code>-tp 1</code> only; no EP, DP, TBO or speculative decode; multi-head attention with heads divisible by sp.</td></tr>
+</table></div>
+</section>
+
+<!-- ============================================================ 9 -->
+<section id="choose">
+<h2><span class="n">09</span>Which one, when</h2>
+<div class="tbl-wrap"><table>
+  <tr><th></th><th>Tensor parallel</th><th>Sequence parallel (Ulysses)</th><th>Prefill context parallel</th><th>Decode context parallel</th></tr>
+  <tr><td>Cuts</td><td>Weights, heads</td><td>Tokens outside attention; heads inside</td><td>Prompt tokens</td><td>KV cache rows</td></tr>
+  <tr><td>Prefill work per GPU</td><td>1/tp of the shardable part; all of the rest</td><td>1/sp</td><td>1/pcp of everything</td><td>Unchanged</td></tr>
+  <tr><td>KV per GPU, multi-head attention</td><td>1/tp</td><td>1/sp</td><td>Unchanged</td><td>Not applicable</td></tr>
+  <tr><td>KV per GPU, MLA</td><td>Full</td><td>Not applicable</td><td>Full</td><td>1/dcp</td></tr>
+  <tr><td>Decode</td><td>Faster GEMMs</td><td>Not its target</td><td>Runs at the smaller TP degree</td><td>Adds a merge per layer; reads 1/dcp of the cache</td></tr>
+  <tr><td>Attention kernel</td><td>Unchanged</td><td>Unchanged</td><td>Unchanged</td><td>Needs LSE output and round-robin aware masks</td></tr>
+  <tr><td>Model requirement</td><td>Any</td><td>Multi-head attention, heads divisible by sp</td><td>DeepSeek-V4 (today)</td><td>MLA cache</td></tr>
+  <tr><td>Prefer when</td><td>Default</td><td>Long prompts on a multi-head model</td><td>Long prompts, short outputs, TTFT-bound</td><td>KV memory limits context or batch</td></tr>
+</table></div>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Interactive</span><b>Pick the workload</b></div>
+  <div class="pick" id="pick"></div>
+  <div class="note" id="pick-note"></div>
+</div>
+</section>
+
+<section id="sources">
+<h2><span class="n">10</span>Sources and caveats</h2>
+<ul>
+  <li><a href="https://rocm.docs.amd.com/projects/atom/en/latest/context_parallel_guide.html">ATOM Context Parallel Guide (PCP &amp; DCP)</a>: every statement about PCP and DCP behaviour, flags, constraints and reported results.</li>
+  <li><a href="https://rocm.docs.amd.com/projects/atom/en/latest/distributed_guide.html">ATOM Distributed Inference Guide</a>: TP layer types, KV head replication, the <code>-sp</code> row and its restrictions.</li>
+  <li>Megatron sequence parallel: Korthikanti et al., "Reducing Activation Recomputation in Large Transformer Models" (2022). Ulysses: Jacobs et al., "DeepSpeed Ulysses" (2023). Ring attention: Liu et al., "Ring Attention with Blockwise Transformers" (2023). These three are summarised from memory of the papers, not re-read for this page.</li>
+  <li>DeepSeek-V3 / R1 dimensions (61 layers, 128 heads, latent rank 512, rotary 64, value head 128) are from the public model config.</li>
+</ul>
+<p><b>What is not established here.</b> I have no independent knowledge of DeepSeek-V4's architecture; everything said about it is what the guide states. The projection charts are deliberately simple models: the PCP one is tuned so its default lands inside the reported 35–43% band, and it assumes tensor parallelism scales ideally on the part it shards. The decode-time and capacity numbers are arithmetic on the inputs shown, with placeholder defaults. None of it was measured on hardware for this page.</p>
+<footer>Part of the <a href="../">LLM architecture diagrams</a> collection.</footer>
+</section>
+</main>
+</div>
+<script src="app.js?v=2"></script>
+</body>
+</html>
