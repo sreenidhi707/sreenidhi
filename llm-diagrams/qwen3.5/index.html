@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Qwen3.5 Inference Explorer</title>
+<meta name="description" content="Interactive, animated block diagrams of Qwen3.5-397B-A17B inference: Gated DeltaNet linear attention, gated softmax attention, 512-expert MoE routing, tensor and weight shapes, FLOPs and cache memory.">
+<meta property="og:title" content="Qwen3.5 Inference Explorer">
+<meta property="og:description" content="Every GEMM, the Gated DeltaNet memory, gated attention, MoE routing, tensor shapes, FLOPs and cache memory of Qwen3.5-397B-A17B, animated.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='3' width='11' height='8' rx='2' fill='%238a67aa'/%3E%3Crect x='18' y='3' width='11' height='8' rx='2' fill='%235b9b52'/%3E%3Crect x='3' y='21' width='26' height='8' rx='2' fill='%23c97f14'/%3E%3Cpath d='M8.5 11v10M23.5 11v10' stroke='%23888' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css?v=3">
+<script>
+  try { var t = localStorage.getItem('qw35-theme'); if (t) document.documentElement.setAttribute('data-theme', t); } catch (e) {}
+</script>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <a class="home" href="../" title="All models" aria-label="All models">←</a>
+    <div class="brand"><b>Qwen3.5</b><span>397B-A17B inference, block by block</span></div>
+    <nav class="tabs" id="tabs" role="tablist" aria-label="Views">
+      <button data-tab="overview" role="tab">Model</button>
+      <button data-tab="linear" role="tab">DeltaNet layer</button>
+      <button data-tab="full" role="tab">Attention layer</button>
+      <button data-tab="router" role="tab">Router lab</button>
+      <button data-tab="delta" role="tab">DeltaNet lab</button>
+      <button data-tab="attention" role="tab">Attention lab</button>
+      <button data-tab="memory" role="tab">Compute &amp; memory</button>
+      <button data-tab="params" role="tab">Parameters</button>
+      <button data-tab="guide" role="tab">Guide</button>
+    </nav>
+    <button class="icon-btn" id="theme" title="Toggle light / dark" aria-label="Toggle light or dark theme">◐</button>
+  </header>
+
+  <div class="toolbar" id="toolbar">
+    <div class="ctl"><span class="tlab">Phase</span>
+      <div class="seg" id="mode"><button data-v="decode">Decode</button><button data-v="prefill">Prefill</button></div></div>
+    <div class="ctl"><label for="inB">Batch B</label><input id="inB" type="number" min="1" max="4096" step="1" value="1"></div>
+    <div class="ctl"><label for="inL" id="lblL">Context L</label>
+      <input id="rngL" type="range" min="0" max="1000" step="1" aria-label="Context length slider">
+      <input id="inL" type="number" min="1" max="262144" step="1" value="4096"></div>
+    <div class="ctl"><span class="derived" id="derived"></span></div>
+    <div class="ctl diag-only"><span class="tlab">Shapes</span>
+      <div class="seg" id="shapes"><button data-v="sym">Symbols</button><button data-v="num">Numbers</button></div></div>
+    <div class="ctl diag-only"><label class="chk"><input type="checkbox" id="flow" checked> animate data flow</label></div>
+    <div class="tb-right diag-only"><button class="btn primary" id="play">▶ Walk through</button></div>
+  </div>
+
+  <main>
+    <section class="view diagram" id="view-diagram">
+      <div class="viewport" id="viewport" tabindex="-1">
+        <div class="stage" id="stage"></div>
+        <details class="legend" id="legend" open>
+          <summary>Legend</summary>
+          <div class="lg">
+            <div class="row"><span class="sw cat-gemm"></span>weight GEMM (bf16)</div>
+            <div class="row"><span class="sw cat-g16"></span>small weight op: conv, lookup</div>
+            <div class="row"><span class="sw cat-mm"></span>activation × activation / state</div>
+            <div class="row"><span class="sw cat-op"></span>norm, reshape, elementwise</div>
+            <div class="row"><span class="sw cat-mem"></span>cache: K/V rows or DeltaNet state</div>
+            <div class="row"><span class="sw cat-route"></span>routing</div>
+            <div class="row"><span class="sw cat-comm"></span>dispatch / combine</div>
+            <div class="hint">B batch · S tokens this step · L context · T = B·S. Weights are [out × in]. Drag to pan, wheel to scroll, Ctrl + wheel or pinch to zoom. Click a block for details.</div>
+          </div>
+        </details>
+        <div class="zoombar">
+          <button id="zin" title="Zoom in" aria-label="Zoom in">+</button>
+          <button id="zout" title="Zoom out" aria-label="Zoom out">−</button>
+          <button id="zfit" title="Fit width" aria-label="Fit to width">⤢</button>
+        </div>
+        <div class="walk" id="walk" role="region" aria-label="Walkthrough">
+          <div class="walk-top">
+            <button class="btn small" id="wprev" title="Previous step (←)">◀</button>
+            <button class="btn small" id="wplay" title="Play / pause (space)">❚❚</button>
+            <button class="btn small" id="wnext" title="Next step (→)">▶</button>
+            <span class="num" id="wnum"></span>
+            <span class="ttl" id="wttl"></span>
+            <select id="wspeed" title="Speed" aria-label="Speed">
+              <option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
+            </select>
+            <label class="chk" title="Keep the current step in view"><input type="checkbox" id="wfollow" checked> follow</label>
+            <button class="btn small" id="wclose" title="Close (Esc)">✕</button>
+          </div>
+          <div class="walk-text" id="wtext"></div>
+          <div class="walk-meta" id="wmeta"></div>
+          <div class="walk-prog"><i id="wprog"></i></div>
+        </div>
+      </div>
+      <aside class="panel" id="panel" aria-live="polite"></aside>
+    </section>
+
+    <section class="view lab-view" id="view-router" hidden></section>
+    <section class="view lab-view" id="view-delta" hidden></section>
+    <section class="view lab-view" id="view-attention" hidden></section>
+    <section class="view lab-view" id="view-memory" hidden></section>
+    <section class="view lab-view" id="view-params" hidden></section>
+
+    <section class="view lab-view guide" id="view-guide" hidden>
+      <div class="lab">
+        <h1>How to read these diagrams</h1>
+        <p class="lede">This explorer redraws the inference forward pass of Qwen3.5-397B-A17B block by block. Every weight matrix, matrix multiplication, memory update, cache access and routing decision is a box; every arrow carries the shape of the tensor that flows along it.</p>
+
+        <div class="card">
+          <h2>The model in one paragraph</h2>
+          <p>Qwen3.5-397B-A17B is the largest open-weight model of Alibaba’s Qwen3.5 family (February 2026, Apache-2.0). Its text decoder has 60 layers of width 4096. Three of every four layers mix tokens with a <b>Gated DeltaNet</b>, a linear-attention block that keeps a fixed-size memory instead of a KV cache; every fourth layer uses <b>gated softmax attention</b> over the whole context. Every layer ends in a <b>Mixture-of-Experts</b> FFN with 512 experts, of which a token uses 10 plus one shared expert. That is 397B parameters stored and about 17B used per token. The model also reads images and video through a vision encoder, which this explorer shows only as an input.</p>
+        </div>
+
+        <div class="card">
+          <h2>Tabs</h2>
+          <ul>
+            <li><b>Model</b>: embedding, the 15 repeated blocks of 3 DeltaNet layers + 1 attention layer, the LM head, the decode loop, the cache and the optional Multi-Token Prediction head.</li>
+            <li><b>DeltaNet layer</b> and <b>Attention layer</b>: one layer of each kind, with the token mixer on top and the MoE FFN below.</li>
+            <li><b>Router lab</b>: watch the softmax router choose 10 of 512 experts for one token, and see how expert load spreads over a batch.</li>
+            <li><b>DeltaNet lab</b>: a small delta-rule memory you can step through, compared with plain linear attention, plus the causal convolution.</li>
+            <li><b>Attention lab</b>: what the cache holds, prefill versus decode, how 32 query heads share 2 key/value heads, and the 32 RoPE frequencies.</li>
+            <li><b>Compute &amp; memory</b>: cache size, FLOPs per token, expert-weight traffic and a per-operation cost table for the current settings.</li>
+            <li><b>Parameters</b>: where the 397B parameters live and which 17B a token actually uses.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2>Notation</h2>
+          <ul>
+            <li><b>B</b> batch size (sequences processed together).</li>
+            <li><b>S</b> tokens processed in this forward step. Prefill: S is the prompt length. Decode: S = 1.</li>
+            <li><b>L</b> context length seen by attention: tokens already cached plus S. In prefill L = S, in decode L = past tokens + 1.</li>
+            <li><b>T</b> = B·S, the number of rows in every token-wise GEMM. <b>n<sub>i</sub></b> = tokens routed to expert i (10T / 512 on average).</li>
+            <li>Weights are written <b>[out × in]</b> and applied as y = x · W<sup>T</sup>, as in PyTorch.</li>
+            <li>Names in the side panel are the Hugging Face <code>transformers</code> classes (<code>modeling_qwen3_5_moe.py</code>) and the tensor names in the checkpoint, where <code>{i}</code> is the layer index.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2>Colours</h2>
+          <div class="legend-grid">
+            <div class="row"><span class="sw cat-gemm"></span>weight GEMM (bf16 weights)</div>
+            <div class="row"><span class="sw cat-g16"></span>small weight op: convolution, embedding lookup (dashed)</div>
+            <div class="row"><span class="sw cat-mm"></span>activation × activation, or state × activation</div>
+            <div class="row"><span class="sw cat-op"></span>norm, reshape, elementwise</div>
+            <div class="row"><span class="sw cat-mem"></span>cache: K/V rows or DeltaNet state (persistent memory)</div>
+            <div class="row"><span class="sw cat-route"></span>routing logic</div>
+            <div class="row"><span class="sw cat-comm"></span>token dispatch / combine (all-to-all)</div>
+            <div class="row"><span class="sw cat-stack"></span>a stack of layers</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Precision</h2>
+          <p>The released weights are bf16. Two things run in fp32: every RMSNorm, and the whole Gated DeltaNet recurrence with its state (<code>mamba_ssm_dtype = float32</code>), because the memory is updated thousands of times in a row and rounding errors would accumulate. Qwen also publishes FP8 and Int4 variants of the checkpoint; the diagrams show the bf16 original.</p>
+        </div>
+
+        <div class="card">
+          <h2>Costs and the roofline</h2>
+          <p>The side panel reports FLOPs (one multiply-add = 2 FLOPs), weight bytes read and activation bytes moved for one layer at the toolbar settings. Attention costs in prefill count only the unmasked causal triangle. DeltaNet costs use the token-by-token form of the recurrence in both phases. The roofline bar compares arithmetic intensity (FLOPs per byte) with the ridge point of one H100 (989 TFLOPS dense bf16, 3.35 TB/s HBM): left of the ridge an operation is limited by memory bandwidth, right of it by compute. These are idealized single-device numbers; real deployments split the model over many GPUs.</p>
+        </div>
+
+        <div class="card">
+          <h2>Keyboard</h2>
+          <p><span class="kbd">←</span> <span class="kbd">→</span> previous / next walkthrough step · <span class="kbd">Space</span> play or pause · <span class="kbd">Esc</span> close the walkthrough · <span class="kbd">F</span> fit to width · <span class="kbd">+</span> <span class="kbd">−</span> zoom · <span class="kbd">1</span>–<span class="kbd">9</span> switch tabs.</p>
+          <p class="muted small">The address bar keeps the current tab, block and settings, so a copied link opens the same view.</p>
+        </div>
+
+        <div class="card">
+          <h2>Sources</h2>
+          <ul>
+            <li><a href="https://huggingface.co/Qwen/Qwen3.5-397B-A17B" target="_blank" rel="noopener">Qwen/Qwen3.5-397B-A17B</a> on Hugging Face: <a href="https://huggingface.co/Qwen/Qwen3.5-397B-A17B/blob/main/config.json" target="_blank" rel="noopener">config.json</a> (every hyper-parameter used here), the model card and the tensor shapes in the safetensors headers.</li>
+            <li>Hugging Face transformers: <a href="https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen3_5_moe/modeling_qwen3_5_moe.py" target="_blank" rel="noopener">modeling_qwen3_5_moe.py</a> (the forward pass whose names appear in the panel) and <code>cache_utils.py</code> (what the cache holds).</li>
+            <li>Yang, Kautz, Hatamizadeh, <a href="https://arxiv.org/abs/2412.06464" target="_blank" rel="noopener">Gated Delta Networks: Improving Mamba2 with Delta Rule</a> (arXiv 2412.06464).</li>
+            <li><a href="https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct" target="_blank" rel="noopener">Qwen3-Next-80B-A3B</a>, the earlier model that introduced this hybrid layout.</li>
+          </ul>
+          <p class="muted small">Known simplifications: costs ignore tensor, expert and data parallelism and communication time; expert weight traffic assumes uniform routing; the labs use simulated scores and toy-sized memories, not the real checkpoint; the wiring of the MTP head is inferred from tensor names. The parameter count covers the text decoder: the checkpoint files also hold the vision tower and the MTP head (403.4B values in total).</p>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="tt" id="tt"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script src="model.js?v=3"></script>
+<script src="graph.js?v=3"></script>
+<script src="labs.js?v=3"></script>
+<script src="app.js?v=3"></script>
+</body>
+</html>

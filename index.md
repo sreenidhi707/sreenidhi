@@ -20,6 +20,14 @@ title: Home
   </div>
 </section>
 
+## Interactive explainers
+
+<article class="post-card">
+  <h3><a href="{{ '/llm-diagrams/' | relative_url }}">LLM architecture diagrams</a></h3>
+  <p>Animated block diagrams of large language model inference: every weight matrix, attention step and tensor shape, with FLOPs and memory for the batch and context you choose. Currently <a href="{{ '/llm-diagrams/deepseek-v3/' | relative_url }}">DeepSeek-V3</a> and <a href="{{ '/llm-diagrams/qwen3.5/' | relative_url }}">Qwen3.5</a>.</p>
+  <p class="tags"><span>LLM inference</span><span>D3.js</span></p>
+</article>
+
 ## Writing
 
 {% for post in site.posts %}
