@@ -44,18 +44,18 @@
   function fullPart() {
     const nodes = [
       // query + gate path
-      N('wq', 510, 300, 340, 70, 'gemm', lbl('W<sub>Q</sub> · query + output-gate projection', 'W [16384 × 4096] bf16', '67.1M params')),
+      N('wq', 510, 300, 340, 70, 'gemm', lbl('W<sub>Q</sub> · query + output-gate projection', 'W [4096 × 16384] bf16', '67.1M params')),
       N('qsp', 510, 405, 340, 40, 'op', lbl('view [B, S, 32, 512] → chunk 256 | 256')),
       N('gt', 345, 485, 210, 46, 'op', lbl('gate logits', 'reshape → {{B,S,8192}}')),
       N('qn', 630, 485, 250, 46, 'op', lbl('RMSNorm · q_norm', 'γ [256], on each head')),
       N('qrope', 630, 565, 250, 58, 'op', lbl('RoPE on dims 0–63 of q', '32 pairs · θ = 10<sup>7</sup> · 192 dims untouched')),
       // key path
-      N('wk', 1010, 300, 300, 70, 'gemm', lbl('W<sub>K</sub> · key projection', 'W [512 × 4096] bf16', '2.1M params')),
+      N('wk', 1010, 300, 300, 70, 'gemm', lbl('W<sub>K</sub> · key projection', 'W [4096 × 512] bf16', '2.1M params')),
       N('kn', 1010, 405, 250, 46, 'op', lbl('view [B, S, 2, 256] · RMSNorm k_norm', 'γ [256]')),
       N('krope', 1010, 485, 250, 48, 'op', lbl('RoPE on dims 0–63 of k', 'rotated once, before caching')),
       N('kc', 1010, 565, 250, 78, 'mem', lbl('K cache', '{{B,2,L,256}} bf16', 'append S rows each step')),
       // value path
-      N('wv', 1340, 300, 300, 70, 'gemm', lbl('W<sub>V</sub> · value projection', 'W [512 × 4096] bf16', '2.1M params')),
+      N('wv', 1340, 300, 300, 70, 'gemm', lbl('W<sub>V</sub> · value projection', 'W [4096 × 512] bf16', '2.1M params')),
       N('vv', 1340, 405, 250, 40, 'op', lbl('view → {{B,S,2,256}}')),
       N('vc', 1340, 565, 250, 78, 'mem', lbl('V cache', '{{B,2,L,256}} bf16', 'append S rows each step')),
       // attention core
@@ -66,7 +66,7 @@
       N('pv', 825, 955, 460, 58, 'mm', lbl('o = P · V', '{{B,S,32,L}} · {{B,2,L,256}} → {{B,S,32,256}}')),
       N('flat', 825, 1050, 300, 40, 'op', lbl('flatten heads → {{B,S,8192}}')),
       N('gmul', 825, 1125, 660, 58, 'op', lbl('output gate: o ⊙ σ(gate)', 'elementwise on {{B,S,8192}}')),
-      N('wo', 825, 1220, 340, 70, 'gemm', lbl('W<sub>O</sub> · output projection', 'W [4096 × 8192] bf16', '33.6M params')),
+      N('wo', 825, 1220, 340, 70, 'gemm', lbl('W<sub>O</sub> · output projection', 'W [8192 × 4096] bf16', '33.6M params')),
       NX('fnote1', 1540, 300, 350, 150, 'note', 'Grouped-query attention 32 : 2. Thirty-two query heads share two key/value heads, so the cache keeps 2 × 256 keys and 2 × 256 values per token: 1,024 values instead of 16,384 for full multi-head attention. Only 15 of the 60 layers have this block at all.'),
       NX('fnote_dec', 1540, 700, 350, 100, 'note', '<b>Decode.</b> S = 1: one query row per head reads all L cached rows. No mask is needed, the newest token may see everything. Cost grows linearly with L.', { v: 'decode' }),
       NX('fnote_pre', 1540, 810, 350, 100, 'note', '<b>Prefill.</b> S = L: every prompt token is a query. The causal mask keeps token s from seeing keys t &gt; s, so half of the S × L square is computed.', { v: 'prefill' }),
@@ -106,10 +106,10 @@
   // =====================================================================================
   function linearPart() {
     const nodes = [
-      N('wqkv', 600, 300, 360, 70, 'gemm', lbl('in_proj_qkv · q ∥ k ∥ v in one GEMM', 'W [12288 × 4096] bf16', '50.3M params')),
-      N('wb', 960, 300, 220, 70, 'gemm', lbl('in_proj_b · write gate', 'W [64 × 4096] bf16')),
-      N('wa', 1210, 300, 220, 70, 'gemm', lbl('in_proj_a · decay gate', 'W [64 × 4096] bf16')),
-      N('wz', 1560, 300, 300, 70, 'gemm', lbl('in_proj_z · output gate', 'W [8192 × 4096] bf16', '33.6M params')),
+      N('wqkv', 600, 300, 360, 70, 'gemm', lbl('in_proj_qkv · q ∥ k ∥ v in one GEMM', 'W [4096 × 12288] bf16', '50.3M params')),
+      N('wb', 960, 300, 220, 70, 'gemm', lbl('in_proj_b · write gate', 'W [4096 × 64] bf16')),
+      N('wa', 1210, 300, 220, 70, 'gemm', lbl('in_proj_a · decay gate', 'W [4096 × 64] bf16')),
+      N('wz', 1560, 300, 300, 70, 'gemm', lbl('in_proj_z · output gate', 'W [4096 × 8192] bf16', '33.6M params')),
       NX('cst', 220, 410, 170, 70, 'mem', lbl('conv state', '{{B,12288,4}}', 'last positions')),
       N('conv', 600, 410, 360, 70, 'g16', lbl('causal depthwise Conv1d · kernel 4', 'weight [12288 × 1 × 4] bf16 · groups = 12288', 'each channel mixes its own last 4 positions')),
       N('silu', 600, 515, 260, 40, 'op', lbl('SiLU')),
@@ -129,7 +129,7 @@
       NX('lnote_pre', 1122, 1050, 205, 230, 'note', '<b>Prefill.</b> The same recurrence is evaluated 64 tokens at a time: inside a chunk all tokens are processed in parallel with matrix products and one triangular solve; the state is carried from chunk to chunk.', { v: 'prefill' }),
       N('gn', 825, 1350, 560, 70, 'op', lbl('gated RMSNorm, per head', 'o / rms(o) ⊙ γ ⊙ SiLU(z) · γ [128] fp32', '→ {{B,S,64,128}}')),
       N('lflat', 825, 1460, 300, 40, 'op', lbl('flatten heads → {{B,S,8192}}')),
-      N('lout', 825, 1535, 340, 70, 'gemm', lbl('out_proj · output projection', 'W [4096 × 8192] bf16', '33.6M params')),
+      N('lout', 825, 1535, 340, 70, 'gemm', lbl('out_proj · output projection', 'W [8192 × 4096] bf16', '33.6M params')),
       NX('lnote1', 1622, 470, 280, 170, 'note', '<b>No position encoding here.</b> A DeltaNet layer never sees RoPE. Order comes from the recurrence itself (tokens are written one after another, older writes decay) and from the short causal convolution.'),
       NX('lnote2', 1622, 660, 280, 190, 'note', '<b>Why this is called linear attention.</b> The layer never compares a query with every past key. It compares the query with a fixed-size summary S of all past (key, value) pairs, so the work per token is constant instead of growing with L.'),
     ];
@@ -173,28 +173,28 @@
   function moePart(dy) {
     const nodes = [
       N('v0', 1080, 1705, 300, 36, 'op', lbl('view → {{T,4096}}, T = B·S')),
-      N('R', 1080, 1772, 480, 88, 'route', lbl('Router · softmax over 512 → top-10 → renormalize', 'W<sub>g</sub> [512 × 4096] bf16 · no bias', '→ idx {{T,10}} · weights w {{T,10}}')),
+      N('R', 1080, 1772, 480, 88, 'route', lbl('Router · softmax over 512 → top-10 → renormalize', 'W<sub>g</sub> [4096 × 512] bf16 · no bias', '→ idx {{T,10}} · weights w {{T,10}}')),
       N('D', 1080, 1905, 480, 58, 'comm', lbl('Dispatch tokens to their experts', 'x<sub>i</sub> {{n_i,4096}} for expert i · Σ n<sub>i</sub> = 10T')),
-      N('e1', 960, 2050, 220, 70, 'gemm', lbl('W<sub>gate,i</sub>', '[1024 × 4096] bf16', '4.2M params')),
-      N('e3', 1200, 2050, 220, 70, 'gemm', lbl('W<sub>up,i</sub>', '[1024 × 4096] bf16', '4.2M params')),
+      N('e1', 960, 2050, 220, 70, 'gemm', lbl('W<sub>gate,i</sub>', '[4096 × 1024] bf16', '4.2M params')),
+      N('e3', 1200, 2050, 220, 70, 'gemm', lbl('W<sub>up,i</sub>', '[4096 × 1024] bf16', '4.2M params')),
       N('eact', 1080, 2165, 240, 46, 'op', lbl('SiLU(a) ⊙ b')),
-      N('e2', 1080, 2255, 300, 70, 'gemm', lbl('W<sub>down,i</sub>', '[4096 × 1024] bf16', '4.2M params')),
+      N('e2', 1080, 2255, 300, 70, 'gemm', lbl('W<sub>down,i</sub>', '[1024 × 4096] bf16', '4.2M params')),
       NX('enote1', 850, 2335, 215, 46, 'note', 'n<sub>i</sub> ≈ 10T / 512 rows on average; an expert with no tokens is skipped.'),
       NX('enote2', 1095, 2335, 215, 46, 'note', '12.6M params per expert, stored packed as [512, 2048, 4096] and [512, 4096, 1024].'),
       N('C', 1080, 2435, 480, 58, 'comm', lbl('Combine: y[t] = Σ<sub>k</sub> w[t,k] · E<sub>idx[t,k]</sub>(x<sub>t</sub>)', 'weighted scatter-add → {{T,4096}}')),
       N('F', 1080, 2540, 360, 46, 'op', lbl('ffn_out = y + z → {{B,S,4096}}')),
       // router detail
-      N('r1', 485, 1815, 470, 46, 'gemm', lbl('logits = h · W<sub>g</sub><sup>T</sup> → {{T,512}}')),
+      N('r1', 485, 1815, 470, 46, 'gemm', lbl('logits = h · W<sub>g</sub> → {{T,512}}')),
       N('r2', 485, 1881, 470, 46, 'route', lbl('p = softmax(logits) over all 512 experts (fp32)')),
       N('r3', 485, 1947, 470, 58, 'route', lbl('top-10 of p → idx {{T,10}}', 'the other 502 experts are not run for this token')),
       N('r4', 485, 2025, 470, 66, 'route', lbl('w = p[idx] / Σ p[idx]', 'renormalized: the 10 weights sum to 1 → {{T,10}}')),
       NX('rnote', 250, 2105, 470, 76, 'note', 'No load-balancing bias and no expert groups: selection and weights both come from the same softmax. The Router lab tab runs this procedure step by step.'),
       // shared expert
-      N('s1', 1565, 1820, 190, 70, 'gemm', lbl('W<sub>gate,s</sub>', '[1024 × 4096] bf16')),
-      N('s3', 1775, 1820, 190, 70, 'gemm', lbl('W<sub>up,s</sub>', '[1024 × 4096] bf16')),
+      N('s1', 1565, 1820, 190, 70, 'gemm', lbl('W<sub>gate,s</sub>', '[4096 × 1024] bf16')),
+      N('s3', 1775, 1820, 190, 70, 'gemm', lbl('W<sub>up,s</sub>', '[4096 × 1024] bf16')),
       N('sact', 1670, 1935, 240, 46, 'op', lbl('SiLU(a) ⊙ b')),
-      N('s2', 1670, 2025, 300, 70, 'gemm', lbl('W<sub>down,s</sub>', '[4096 × 1024] bf16')),
-      N('sg', 1565, 2135, 190, 58, 'gemm', lbl('shared gate σ(x · w<sup>T</sup>)', 'w [1 × 4096] → {{T,1}}')),
+      N('s2', 1670, 2025, 300, 70, 'gemm', lbl('W<sub>down,s</sub>', '[1024 × 4096] bf16')),
+      N('sg', 1565, 2135, 190, 58, 'gemm', lbl('shared gate σ(x · w)', 'w [4096 × 1] → {{T,1}}')),
       N('smul', 1670, 2228, 300, 46, 'op', lbl('z = gate ⊙ E<sub>s</sub>(x) → {{T,4096}}')),
       N('plus2', 825, 2690, 36, 36, 'plus', '+'),
       N('xout', 825, 2765, 560, 34, 'io', 'x<sub>out</sub> {{B,S,4096}} bf16 · to layer i+1'),
@@ -268,7 +268,7 @@
       N('stack_full', 420, 460, 400, 90, 'stack', lbl('Gated attention layer × 1 <span class="ctr"></span>', 'softmax attention (GQA 32:2) + MoE · layer 4i+3', pm(P.fullLayer) + ' params · double-click to open')),
       N('fn', 420, 610, 420, 46, 'op', lbl('Final RMSNorm · norm', '(1 + γ) · γ [4096]')),
       N('last', 420, 690, 420, 50, 'op', lbl('keep the last position', '{{B,S,4096}} → {{B,4096}}')),
-      N('head', 420, 775, 420, 70, 'g16', lbl('LM head', 'W [248320 × 4096] bf16 · not tied to the embedding', '1.02B params')),
+      N('head', 420, 775, 420, 70, 'g16', lbl('LM head', 'W [4096 × 248320] bf16 · not tied to the embedding', '1.02B params')),
       N('sample', 420, 880, 420, 56, 'route', lbl('softmax(logits / temperature) → sample', 'defaults: temperature 0.6 · top-p 0.95 · top-k 20')),
       N('next', 420, 975, 420, 40, 'io', 'next token id {{B}}'),
       NX('kvbank', 710, 290, 340, 300, 'mem', cacheLabel),
@@ -278,10 +278,10 @@
       N('m_enorm', 1420, 350, 200, 46, 'op', lbl('RMSNorm', 'pre_fc_norm_embedding')),
       N('m_hnorm', 1200, 350, 200, 46, 'op', lbl('RMSNorm', 'pre_fc_norm_hidden')),
       N('m_cat', 1310, 430, 280, 40, 'op', lbl('concat → {{B,S,8192}}')),
-      N('m_proj', 1310, 500, 300, 66, 'gemm', lbl('mtp.fc', 'W [4096 × 8192] bf16', '33.6M params')),
+      N('m_proj', 1310, 500, 300, 66, 'gemm', lbl('mtp.fc', 'W [8192 × 4096] bf16', '33.6M params')),
       N('m_block', 1310, 600, 300, 80, 'stack', lbl('Gated attention + MoE layer', 'same shapes as layer 4i+3', pm(P.fullLayer) + ' params · own KV cache')),
       N('m_norm', 1310, 715, 300, 46, 'op', lbl('RMSNorm · mtp.norm')),
-      N('m_head', 1310, 795, 300, 66, 'g16', lbl('LM head (shared)', '[248320 × 4096]')),
+      N('m_head', 1310, 795, 300, 66, 'g16', lbl('LM head (shared)', '[4096 × 248320]')),
       N('m_out', 1310, 900, 300, 40, 'io', 'draft logits for token t+2 {{B,248320}}'),
     ];
     const groups = [
@@ -470,7 +470,7 @@
   I.wq = {
     title: 'W<sub>Q</sub> · query + output-gate projection', kind: 'gemm', prec: 'bf16',
     what: 'One GEMM produces two things for each of the 32 heads: a 256-dim query and a 256-dim gate. That is why q_proj has 16,384 outputs, twice what 32 × 256 queries need. The gate half skips attention entirely and is used at the end to scale the attention output channel by channel.',
-    formula: '[q ; gate] = h · W<sub>Q</sub><sup>T</sup> → view [B, S, 32, 512]',
+    formula: '[q ; gate] = h · W<sub>Q</sub> → view [B, S, 32, 512]',
     io: { in: [['h', 'B,S,4096', 'bf16']], out: [['[q ; gate]', 'B,S,16384', 'bf16']] },
     weights: [{ n: 'W<sub>Q</sub>', hf: HF('self_attn.q_proj.weight'), shape: [16384, 4096], dt: 'bf16' }],
     code: { hf: 'Qwen3_5MoeAttention.q_proj', ref: 'query_states, gate = torch.chunk(self.q_proj(h).view(B, S, -1, head_dim * 2), 2, dim=-1)' },
@@ -513,7 +513,7 @@
   I.wk = {
     title: 'W<sub>K</sub> · key projection', kind: 'gemm', prec: 'bf16',
     what: 'Keys for only 2 heads of 256 dims: 512 outputs per token. With grouped-query attention each key head is shared by 16 query heads. This tiny projection is what the 32 : 2 layout buys: the matrix is 32× smaller than the query projection and so is the key cache.',
-    formula: 'k = h · W<sub>K</sub><sup>T</sup> → view [B, S, 2, 256]',
+    formula: 'k = h · W<sub>K</sub> → view [B, S, 2, 256]',
     io: { in: [['h', 'B,S,4096', 'bf16']], out: [['k', 'B,S,512', 'bf16']] },
     weights: [{ n: 'W<sub>K</sub>', hf: HF('self_attn.k_proj.weight'), shape: [512, 4096], dt: 'bf16' }],
     code: { hf: 'Qwen3_5MoeAttention.k_proj' },
@@ -548,7 +548,7 @@
   I.wv = {
     title: 'W<sub>V</sub> · value projection', kind: 'gemm', prec: 'bf16',
     what: 'Values for the same 2 KV heads: 512 outputs per token. Values are neither normalized nor rotated.',
-    formula: 'v = h · W<sub>V</sub><sup>T</sup> → view [B, S, 2, 256]',
+    formula: 'v = h · W<sub>V</sub> → view [B, S, 2, 256]',
     io: { in: [['h', 'B,S,4096', 'bf16']], out: [['v', 'B,S,512', 'bf16']] },
     weights: [{ n: 'W<sub>V</sub>', hf: HF('self_attn.v_proj.weight'), shape: [512, 4096], dt: 'bf16' }],
     code: { hf: 'Qwen3_5MoeAttention.v_proj' },
@@ -619,7 +619,7 @@
   I.wo = {
     title: 'W<sub>O</sub> · output projection', kind: 'gemm', prec: 'bf16',
     what: 'Mixes the 8192 gated head outputs back into the 4096-dim residual space.',
-    formula: 'attn_out = o · W<sub>O</sub><sup>T</sup>',
+    formula: 'attn_out = o · W<sub>O</sub>',
     io: { in: [['o', 'B,S,8192', 'bf16']], out: [['attn_out', 'B,S,4096', 'bf16']] },
     weights: [{ n: 'W<sub>O</sub>', hf: HF('self_attn.o_proj.weight'), shape: [4096, 8192], dt: 'bf16' }],
     code: { hf: 'Qwen3_5MoeAttention.o_proj' },
@@ -630,7 +630,7 @@
   I.wqkv = {
     title: 'in_proj_qkv · queries, keys and values', kind: 'gemm', prec: 'bf16',
     what: 'One GEMM makes 12,288 values per token: 2,048 for queries (16 heads × 128), 2,048 for keys (16 heads × 128) and 8,192 for values (64 heads × 128). Keys and queries are four times narrower than values; each q/k head will later be shared by 4 value heads.',
-    formula: '[q ; k ; v] = h · W<sub>qkv</sub><sup>T</sup>',
+    formula: '[q ; k ; v] = h · W<sub>qkv</sub>',
     io: { in: [['h', 'B,S,4096', 'bf16']], out: [['[q ; k ; v]', 'B,S,12288', 'bf16']] },
     weights: [{ n: 'W<sub>qkv</sub>', hf: HF('linear_attn.in_proj_qkv.weight'), shape: [12288, 4096], dt: 'bf16' }],
     code: { hf: 'Qwen3_5MoeGatedDeltaNet.in_proj_qkv' },
@@ -782,7 +782,7 @@
   I.wz = {
     title: 'in_proj_z · output-gate projection', kind: 'gemm', prec: 'bf16',
     what: 'A full-width projection, 4096 → 8192, whose only job is to gate the layer’s output. Like the attention gate it depends on the current token alone.',
-    formula: 'z = h · W<sub>z</sub><sup>T</sup>',
+    formula: 'z = h · W<sub>z</sub>',
     io: { in: [['h', 'B,S,4096', 'bf16']], out: [['z', 'B,S,8192', 'bf16']] },
     weights: [{ n: 'W<sub>z</sub>', hf: HF('linear_attn.in_proj_z.weight'), shape: [8192, 4096], dt: 'bf16' }],
     code: { hf: 'Qwen3_5MoeGatedDeltaNet.in_proj_z' },
@@ -806,7 +806,7 @@
   I.lout = {
     title: 'out_proj · output projection', kind: 'gemm', prec: 'bf16',
     what: 'Mixes the 8192 gated head outputs back into the 4096-dim residual space.',
-    formula: 'mixer_out = o · W<sub>out</sub><sup>T</sup>',
+    formula: 'mixer_out = o · W<sub>out</sub>',
     io: { in: [['o', 'B,S,8192', 'bf16']], out: [['mixer_out', 'B,S,4096', 'bf16']] },
     weights: [{ n: 'W<sub>out</sub>', hf: HF('linear_attn.out_proj.weight'), shape: [4096, 8192], dt: 'bf16' }],
     code: { hf: 'Qwen3_5MoeGatedDeltaNet.out_proj' },
@@ -823,7 +823,7 @@
   I.R = {
     title: 'Router', kind: 'route', prec: 'bf16',
     what: 'Chooses 10 of the 512 experts for each token and gives each a mixing weight. A single bias-free linear layer scores all experts, a softmax turns the scores into probabilities, the 10 largest are kept and renormalized so they sum to 1. The four boxes on the left show the steps.',
-    formula: 'p = softmax(x · W<sub>g</sub><sup>T</sup>), &nbsp; idx = top-10(p), &nbsp; w = p[idx] / Σ p[idx]',
+    formula: 'p = softmax(x · W<sub>g</sub>), &nbsp; idx = top-10(p), &nbsp; w = p[idx] / Σ p[idx]',
     io: { in: [['x', 'T,4096', 'bf16']], out: [['idx', 'T,10', 'int64'], ['w', 'T,10', 'bf16']] },
     weights: [{ n: 'W<sub>g</sub>', hf: HF('mlp.gate.weight'), shape: [512, 4096], dt: 'bf16' }],
     code: { hf: 'Qwen3_5MoeTopKRouter', ref: 'top_v, idx = torch.topk(softmax(F.linear(h, self.weight)), 10); top_v /= top_v.sum(-1, keepdim=True)' },
@@ -832,8 +832,8 @@
   };
   I.r1 = {
     title: 'Router logits', kind: 'gemm', prec: 'bf16',
-    what: 'One GEMM of T rows against a [512 × 4096] matrix: one logit per expert and token. There is no bias.',
-    formula: 'logits = x · W<sub>g</sub><sup>T</sup>',
+    what: 'One GEMM of T rows against a [4096 × 512] matrix: one logit per expert and token. There is no bias.',
+    formula: 'logits = x · W<sub>g</sub>',
     io: { in: [['x', 'T,4096', 'bf16']], out: [['logits', 'T,512', 'fp32']] },
     weights: [{ n: 'W<sub>g</sub>', hf: HF('mlp.gate.weight'), shape: [512, 4096], dt: 'bf16' }],
     step: 'Router logits: one score per expert → {{T,512}}.',
@@ -868,14 +868,14 @@
   I.e1 = {
     title: 'Expert gate projection W<sub>gate,i</sub>', kind: 'gemm', prec: 'bf16',
     what: 'Gate projection of routed expert i, 4096 → 1024, run on only the n<sub>i</sub> rows routed to it. In the checkpoint the gate and up matrices of all experts are packed in one tensor [512, 2048, 4096]: rows 0–1023 of each expert are the gate, rows 1024–2047 the up projection. Costs below add up all experts: 10T rows in total; weight bytes count the expected number of distinct experts the batch touches.',
-    formula: 'a = x<sub>i</sub> · W<sub>gate,i</sub><sup>T</sup>',
+    formula: 'a = x<sub>i</sub> · W<sub>gate,i</sub>',
     io: { in: [['x<sub>i</sub>', 'n_i,4096', 'bf16']], out: [['a', 'n_i,1024', 'bf16']] },
     weights: [{ n: 'W<sub>gate,i</sub>', hf: HF('mlp.experts.gate_up_proj') + ' [i, :1024]', shape: [1024, 4096], dt: 'bf16' }],
     code: { hf: 'Qwen3_5MoeExperts.gate_up_proj', ref: 'gate, up = F.linear(x, self.gate_up_proj[i]).chunk(2, dim=-1)' },
     step: 'Each selected expert runs its own small SwiGLU on n<sub>i</sub> rows.',
   };
   I.e3 = Object.assign({}, I.e1, {
-    title: 'Expert up projection W<sub>up,i</sub>', formula: 'b = x<sub>i</sub> · W<sub>up,i</sub><sup>T</sup>',
+    title: 'Expert up projection W<sub>up,i</sub>', formula: 'b = x<sub>i</sub> · W<sub>up,i</sub>',
     what: 'Up projection of routed expert i, 4096 → 1024: the second half of the packed gate_up_proj tensor. Engines run gate and up as one GEMM with 2,048 outputs.',
     io: { in: [['x<sub>i</sub>', 'n_i,4096', 'bf16']], out: [['b', 'n_i,1024', 'bf16']] },
     weights: [{ n: 'W<sub>up,i</sub>', hf: HF('mlp.experts.gate_up_proj') + ' [i, 1024:]', shape: [1024, 4096], dt: 'bf16' }],
@@ -888,7 +888,7 @@
     step: 'SwiGLU inside the expert.',
   };
   I.e2 = Object.assign({}, I.e1, {
-    title: 'Expert down projection W<sub>down,i</sub>', formula: 'E<sub>i</sub>(x<sub>i</sub>) = g · W<sub>down,i</sub><sup>T</sup>',
+    title: 'Expert down projection W<sub>down,i</sub>', formula: 'E<sub>i</sub>(x<sub>i</sub>) = g · W<sub>down,i</sub>',
     what: 'Down projection of routed expert i, 1024 → 4096. Costs add up all experts, as for the gate projection.',
     io: { in: [['g', 'n_i,1024', 'bf16']], out: [['E<sub>i</sub>(x<sub>i</sub>)', 'n_i,4096', 'bf16']] },
     weights: [{ n: 'W<sub>down,i</sub>', hf: HF('mlp.experts.down_proj') + ' [i]', shape: [4096, 1024], dt: 'bf16' }],
@@ -919,8 +919,8 @@
     weights: [{ n: 'W<sub>down,s</sub>', hf: HF('mlp.shared_expert.down_proj.weight'), shape: [4096, 1024], dt: 'bf16' }], step: 'The shared expert output E<sub>s</sub>(x) {{T,4096}}.' });
   I.sg = {
     title: 'Shared-expert gate', kind: 'gemm', prec: 'bf16',
-    what: 'A single row of 4,096 weights gives one scalar per token; its sigmoid decides how much of the shared expert’s output this token receives. DeepSeek-V3 always adds its shared expert with weight 1; Qwen lets every token choose.',
-    formula: 'gate = σ(x · w<sup>T</sup>) ∈ (0, 1)',
+    what: 'A single vector of 4,096 weights gives one scalar per token; its sigmoid decides how much of the shared expert’s output this token receives. DeepSeek-V3 always adds its shared expert with weight 1; Qwen lets every token choose.',
+    formula: 'gate = σ(x · w) ∈ (0, 1)',
     io: { in: [['x', 'T,4096', 'bf16']], out: [['gate', 'T,1', 'bf16']] },
     weights: [{ n: 'w', hf: HF('mlp.shared_expert_gate.weight'), shape: [1, 4096], dt: 'bf16' }],
     code: { hf: 'Qwen3_5MoeSparseMoeBlock.shared_expert_gate', ref: 'F.sigmoid(self.shared_expert_gate(hidden_states)) * shared_expert_output' },
@@ -964,7 +964,7 @@
     title: 'Embedding', kind: 'g16', prec: 'bf16',
     what: 'A lookup table [248320 × 4096] in bf16: each id selects one row. No FLOPs, only a gather of T rows of 8.2 kB. It is not tied to the LM head and there is no embedding scaling.',
     io: { in: [['tokens', 'B,S', 'int64']], out: [['x<sub>0</sub>', 'B,S,4096', 'bf16']] },
-    weights: [{ n: 'E', hf: 'model.language_model.embed_tokens.weight', shape: [248320, 4096], dt: 'bf16' }],
+    weights: [{ n: 'E', hf: 'model.language_model.embed_tokens.weight', shape: [248320, 4096], dt: 'bf16', lookup: true }],
     code: { hf: 'Qwen3_5MoeTextModel.embed_tokens' },
     step: 'Each id picks its 4096-dim embedding row → {{B,S,4096}}.',
   };
@@ -1022,7 +1022,7 @@
   I.head = {
     title: 'LM head', kind: 'g16', prec: 'bf16',
     what: 'Projects the final hidden state onto the 248,320-entry vocabulary. It is a separate matrix from the embedding (tie_word_embeddings = false) and, at 2.03 GB in bf16, the largest single matrix in the model.',
-    formula: 'logits = h · W<sub>head</sub><sup>T</sup>',
+    formula: 'logits = h · W<sub>head</sub>',
     io: { in: [['h', 'B,4096', 'bf16']], out: [['logits', 'B,248320', 'fp32']] },
     weights: [{ n: 'W<sub>head</sub>', hf: 'lm_head.weight', shape: [248320, 4096], dt: 'bf16' }],
     code: { hf: 'Qwen3_5MoeForConditionalGeneration.lm_head' },
@@ -1047,7 +1047,7 @@
   I.m_enorm = { title: 'RMSNorm · pre_fc_norm_embedding', kind: 'op', prec: 'bf16', what: 'RMSNorm on the embedding of token t+1. ' + MTPNOTE, weights: [{ n: 'γ', hf: 'mtp.pre_fc_norm_embedding.weight', shape: [4096], dt: 'bf16' }], io: { in: [['e', 'B,S,4096', 'bf16']], out: [['ê', 'B,S,4096', 'bf16']] }, step: '…normalizes the embedding…' };
   I.m_hnorm = { title: 'RMSNorm · pre_fc_norm_hidden', kind: 'op', prec: 'bf16', what: 'RMSNorm on the main model’s final hidden state for token t. ' + MTPNOTE, weights: [{ n: 'γ', hf: 'mtp.pre_fc_norm_hidden.weight', shape: [4096], dt: 'bf16' }], io: { in: [['h<sub>t</sub>', 'B,S,4096', 'bf16']], out: [['ĥ', 'B,S,4096', 'bf16']] }, step: '…and the main model’s hidden state for token t.' };
   I.m_cat = { title: 'Concatenate', kind: 'op', what: 'Joins the two normalized 4096-dim vectors into one 8,192-dim vector per token.', io: { out: [['[ê ; ĥ]', 'B,S,8192', 'bf16']] }, step: 'Both are concatenated → {{B,S,8192}}.' };
-  I.m_proj = { title: 'mtp.fc', kind: 'gemm', prec: 'bf16', what: 'A linear projection [4096 × 8192] back to the model width.', weights: [{ n: 'W<sub>fc</sub>', hf: 'mtp.fc.weight', shape: [4096, 8192], dt: 'bf16' }], io: { in: [['x', 'B,S,8192', 'bf16']], out: [['h′', 'B,S,4096', 'bf16']] }, step: 'mtp.fc mixes them back to 4096.' };
+  I.m_proj = { title: 'mtp.fc', kind: 'gemm', prec: 'bf16', what: 'A linear projection [8192 × 4096] back to the model width.', weights: [{ n: 'W<sub>fc</sub>', hf: 'mtp.fc.weight', shape: [4096, 8192], dt: 'bf16' }], io: { in: [['x', 'B,S,8192', 'bf16']], out: [['h′', 'B,S,4096', 'bf16']] }, step: 'mtp.fc mixes them back to 4096.' };
   I.m_block = { title: 'MTP Transformer layer', kind: 'stack', what: 'One more gated attention + MoE layer with the same shapes as layers 3, 7, … (' + pm(P.fullLayer) + ' parameters) and its own K/V cache. In the checkpoint its experts are stored one tensor per expert rather than packed.', io: { in: [['h′', 'B,S,4096', 'bf16']], out: [['h″', 'B,S,4096', 'bf16']] }, links: [['Open the attention layer', 'full']], step: 'One extra gated attention + MoE layer…' };
   I.m_norm = { title: 'RMSNorm · mtp.norm', kind: 'op', prec: 'bf16', what: 'Final norm of the MTP branch.', weights: [{ n: 'γ', hf: 'mtp.norm.weight', shape: [4096], dt: 'bf16' }], io: { in: [['h″', 'B,S,4096', 'bf16']], out: [['h', 'B,S,4096', 'bf16']] }, step: '…a final norm…' };
   I.m_head = { title: 'LM head (shared)', kind: 'g16', prec: 'bf16', what: 'The MTP branch reuses the main LM head; the checkpoint holds no separate copy.', io: { in: [['h', 'B,4096', 'bf16']], out: [['logits', 'B,248320', 'fp32']] }, step: '…and the shared LM head.' };

@@ -20,14 +20,14 @@
       N('dot1', 825, 148, 10, 10, 'dot', ''),
       N('n1', 825, 172, 380, 48, 'op', lbl('RMSNorm · attn_norm', 'γ [7168] · ε = 1e-6')),
       // query path
-      N('wdq', 510, 300, 330, 70, 'gemm', lbl('W<sub>DQ</sub> · query down-projection', 'W [1536 × 7168] FP8', '11.0M params')),
+      N('wdq', 510, 300, 330, 70, 'gemm', lbl('W<sub>DQ</sub> · query down-projection', 'W [7168 × 1536] FP8', '11.0M params')),
       N('qn', 510, 405, 310, 46, 'op', lbl('RMSNorm · q_norm', 'γ [1536]')),
-      N('wuq', 510, 485, 330, 70, 'gemm', lbl('W<sub>UQ</sub> · query up-projection', 'W [24576 × 1536] FP8', '37.7M params')),
+      N('wuq', 510, 485, 330, 70, 'gemm', lbl('W<sub>UQ</sub> · query up-projection', 'W [1536 × 24576] FP8', '37.7M params')),
       N('qsp', 510, 590, 300, 40, 'op', lbl('view [B, S, 128, 192] → split 128 | 64')),
       N('qrope', 370, 670, 250, 58, 'op', lbl('RoPE (YaRN) on q<sub>pe</sub>', '32 rotation pairs per head')),
       N('absorb', 650, 660, 260, 78, 'g16', lbl('absorb W<sub>UK</sub>: q′ = q<sub>nope</sub> · W<sub>UK</sub>', 'W<sub>UK</sub> [128 × 128 × 512] bf16', 'einsum bshd,hdc→bshc'), { v: 'abs' }),
       // key/value path
-      N('wdkv', 1105, 300, 340, 70, 'gemm', lbl('W<sub>DKV</sub> ∥ W<sub>KR</sub> · joint KV down-projection', 'W [576 × 7168] FP8', '4.1M params')),
+      N('wdkv', 1105, 300, 340, 70, 'gemm', lbl('W<sub>DKV</sub> ∥ W<sub>KR</sub> · joint KV down-projection', 'W [7168 × 576] FP8', '4.1M params')),
       N('kvsp', 1105, 405, 200, 40, 'op', lbl('split 512 | 64')),
       N('krope', 960, 485, 250, 48, 'op', lbl('RoPE (YaRN) on k<sub>pe</sub>', 'one key shared by all heads')),
       N('kvn', 1250, 485, 250, 48, 'op', lbl('RMSNorm · kv_norm', 'γ [512]')),
@@ -41,9 +41,9 @@
       N('opr', 825, 1045, 460, 58, 'mm', lbl('o′ = P · kv_cache', '{{B,S,128,L}} · {{B,L,512}} → {{B,S,128,512}}'), { v: 'abs' }),
       N('ov', 825, 1135, 460, 70, 'g16', lbl('o = o′ · W<sub>UV</sub>', 'W<sub>UV</sub> [128 × 128 × 512] bf16', 'einsum bshc,hdc→bshd'), { v: 'abs' }),
       N('flat', 825, 1235, 300, 40, 'op', lbl('flatten heads → {{B,S,16384}}')),
-      N('wo', 825, 1310, 340, 70, 'gemm', lbl('W<sub>O</sub> · output projection', 'W [7168 × 16384] FP8', '117.4M params')),
+      N('wo', 825, 1310, 340, 70, 'gemm', lbl('W<sub>O</sub> · output projection', 'W [16384 × 7168] FP8', '117.4M params')),
       // variant B: materialised K/V
-      N('b1', 1675, 335, 390, 88, 'gemm', lbl('W<sub>UKV</sub> · expand latents to K, V', 'W [32768 × 512] FP8 · 16.8M params', '{{B,L,512}} → {{B,L,128,256}}'), { v: 'mat' }),
+      N('b1', 1675, 335, 390, 88, 'gemm', lbl('W<sub>UKV</sub> · expand latents to K, V', 'W [512 × 32768] FP8 · 16.8M params', '{{B,L,512}} → {{B,L,128,256}}'), { v: 'mat' }),
       N('b2', 1675, 443, 390, 66, 'op', lbl('K = [K<sub>nope</sub> ; k<sub>pe</sub>] &nbsp;·&nbsp; V', 'K {{B,L,128,192}} · V {{B,L,128,128}}'), { v: 'mat' }),
       N('b3', 1675, 529, 390, 46, 'op', lbl('Q = [q<sub>nope</sub> ; q<sub>pe</sub>] → {{B,S,128,192}}'), { v: 'mat' }),
       N('b4', 1675, 595, 390, 58, 'mm', lbl('scores = Q · K<sup>T</sup> × scale + mask', '→ {{B,S,128,L}}'), { v: 'mat' }),
@@ -98,10 +98,10 @@
 
   function densePart() {
     const nodes = [
-      N('w1', 605, 1710, 340, 70, 'gemm', lbl('W<sub>1</sub> · gate projection', 'W [18432 × 7168] FP8', '132.1M params')),
-      N('w3', 1045, 1710, 340, 70, 'gemm', lbl('W<sub>3</sub> · up projection', 'W [18432 × 7168] FP8', '132.1M params')),
+      N('w1', 605, 1710, 340, 70, 'gemm', lbl('W<sub>1</sub> · gate projection', 'W [7168 × 18432] FP8', '132.1M params')),
+      N('w3', 1045, 1710, 340, 70, 'gemm', lbl('W<sub>3</sub> · up projection', 'W [7168 × 18432] FP8', '132.1M params')),
       N('act', 825, 1830, 330, 46, 'op', lbl('SiLU(a) ⊙ b', 'SwiGLU, elementwise')),
-      N('w2', 825, 1930, 340, 70, 'gemm', lbl('W<sub>2</sub> · down projection', 'W [7168 × 18432] FP8', '132.1M params')),
+      N('w2', 825, 1930, 340, 70, 'gemm', lbl('W<sub>2</sub> · down projection', 'W [18432 × 7168] FP8', '132.1M params')),
       N('plus2', 825, 2075, 36, 36, 'plus', '+'),
       N('xout', 825, 2150, 560, 34, 'io', 'x<sub>out</sub> {{B,S,7168}} bf16 · to layer i+1'),
     ];
@@ -122,18 +122,18 @@
   function moePart() {
     const nodes = [
       N('v0', 1080, 1705, 300, 36, 'op', lbl('view → {{T,7168}}, T = B·S')),
-      N('R', 1080, 1772, 480, 88, 'route', lbl('Router (gate) · sigmoid + bias → top-8', 'W<sub>g</sub> [256 × 7168] bf16 · bias e [256] fp32', '→ idx {{T,8}} · weights w {{T,8}}')),
+      N('R', 1080, 1772, 480, 88, 'route', lbl('Router (gate) · sigmoid + bias → top-8', 'W<sub>g</sub> [7168 × 256] bf16 · bias e [256] fp32', '→ idx {{T,8}} · weights w {{T,8}}')),
       N('D', 1080, 1905, 480, 58, 'comm', lbl('Dispatch tokens to their experts', 'x<sub>i</sub> {{n_i,7168}} for expert i · Σ n<sub>i</sub> = 8T')),
-      N('e1', 960, 2050, 220, 70, 'gemm', lbl('W<sub>1,i</sub> · gate', '[2048 × 7168] FP8', '14.7M params')),
-      N('e3', 1200, 2050, 220, 70, 'gemm', lbl('W<sub>3,i</sub> · up', '[2048 × 7168] FP8', '14.7M params')),
+      N('e1', 960, 2050, 220, 70, 'gemm', lbl('W<sub>1,i</sub> · gate', '[7168 × 2048] FP8', '14.7M params')),
+      N('e3', 1200, 2050, 220, 70, 'gemm', lbl('W<sub>3,i</sub> · up', '[7168 × 2048] FP8', '14.7M params')),
       N('eact', 1080, 2165, 240, 46, 'op', lbl('SiLU(a) ⊙ b')),
-      N('e2', 1080, 2255, 300, 70, 'gemm', lbl('W<sub>2,i</sub> · down', '[7168 × 2048] FP8', '14.7M params')),
+      N('e2', 1080, 2255, 300, 70, 'gemm', lbl('W<sub>2,i</sub> · down', '[2048 × 7168] FP8', '14.7M params')),
       NX('enote1', 850, 2335, 215, 46, 'note', 'n<sub>i</sub> ≈ 8T / 256 rows on average; an expert with no tokens is skipped.'),
       NX('enote2', 1095, 2335, 215, 46, 'note', '44.0M params per expert; engines run all experts as one grouped GEMM.'),
       N('C', 1080, 2435, 480, 58, 'comm', lbl('Combine: y[t] = Σ<sub>k</sub> w[t,k] · E<sub>idx[t,k]</sub>(x<sub>t</sub>)', 'weighted scatter-add → {{T,7168}}')),
       N('F', 1080, 2540, 360, 46, 'op', lbl('ffn_out = y + z → {{B,S,7168}}')),
       // router detail
-      N('r1', 485, 1815, 470, 46, 'g16', lbl('logits = h · W<sub>g</sub><sup>T</sup> → {{T,256}}')),
+      N('r1', 485, 1815, 470, 46, 'g16', lbl('logits = h · W<sub>g</sub> → {{T,256}}')),
       N('r2', 485, 1881, 470, 46, 'route', lbl('s = sigmoid(logits) → {{T,256}}')),
       N('r3', 485, 1947, 470, 58, 'route', lbl('s<sub>b</sub> = s + e &nbsp;(bias changes selection only)', 'e_score_correction_bias [256] fp32')),
       N('r4', 485, 2025, 470, 66, 'route', lbl('8 groups × 32: group score = Σ top-2 of s<sub>b</sub>', 'keep the top-4 groups, mask the other 128 experts')),
@@ -141,10 +141,10 @@
       N('r6', 485, 2177, 470, 66, 'route', lbl('w = s[idx] / Σ s[idx] × 2.5', 'unbiased scores · weights sum to 2.5 → {{T,8}}')),
       NX('rnote', 250, 2257, 470, 76, 'note', 'The bias e only decides which experts are picked; the mixing weights come from the raw sigmoid scores. The Router lab tab runs this procedure step by step.'),
       // shared expert
-      N('s1', 1565, 1820, 190, 70, 'gemm', lbl('W<sub>1,s</sub> · gate', '[2048 × 7168] FP8')),
-      N('s3', 1775, 1820, 190, 70, 'gemm', lbl('W<sub>3,s</sub> · up', '[2048 × 7168] FP8')),
+      N('s1', 1565, 1820, 190, 70, 'gemm', lbl('W<sub>1,s</sub> · gate', '[7168 × 2048] FP8')),
+      N('s3', 1775, 1820, 190, 70, 'gemm', lbl('W<sub>3,s</sub> · up', '[7168 × 2048] FP8')),
       N('sact', 1670, 1935, 240, 46, 'op', lbl('SiLU(a) ⊙ b')),
-      N('s2', 1670, 2025, 300, 70, 'gemm', lbl('W<sub>2,s</sub> · down', '[7168 × 2048] FP8')),
+      N('s2', 1670, 2025, 300, 70, 'gemm', lbl('W<sub>2,s</sub> · down', '[2048 × 7168] FP8')),
       NX('snote', 1475, 2105, 390, 40, 'note', 'Every token, weight 1 · 44.0M params.'),
       N('plus2', 825, 2690, 36, 36, 'plus', '+'),
       N('xout', 825, 2765, 560, 34, 'io', 'x<sub>out</sub> {{B,S,7168}} bf16 · to layer i+1'),
@@ -202,7 +202,7 @@
       N('stack_moe', 420, 380, 420, 96, 'stack', lbl('MoE Transformer layer × 58 <span class="ctr"></span>', 'layers 3–60 · MLA + 256 routed (top-8) + 1 shared expert', '11.51B params each · 585M used per token · double-click to open')),
       N('fn', 420, 530, 420, 46, 'op', lbl('Final RMSNorm · norm', 'γ [7168]')),
       N('last', 420, 610, 420, 50, 'op', lbl('keep the last position', '{{B,S,7168}} → {{B,7168}}')),
-      N('head', 420, 700, 420, 70, 'g16', lbl('LM head', 'W [129280 × 7168] bf16 · not tied to the embedding', '926.7M params')),
+      N('head', 420, 700, 420, 70, 'g16', lbl('LM head', 'W [7168 × 129280] bf16 · not tied to the embedding', '926.7M params')),
       N('sample', 420, 820, 420, 56, 'route', lbl('softmax(logits / temperature) → sample', 'greedy · top-p · top-k')),
       N('next', 420, 930, 420, 40, 'io', 'next token id {{B}}'),
       N('kvbank', 860, 230, 300, 246, 'mem', kvLabel),
@@ -212,10 +212,10 @@
       N('m_enorm', 1400, 350, 200, 46, 'op', lbl('RMSNorm · enorm')),
       N('m_hnorm', 1180, 350, 200, 46, 'op', lbl('RMSNorm · hnorm')),
       N('m_cat', 1290, 430, 280, 40, 'op', lbl('concat → {{B,S,14336}}')),
-      N('m_proj', 1290, 500, 300, 66, 'g16', lbl('eh_proj', 'W [7168 × 14336] bf16', '102.8M params')),
+      N('m_proj', 1290, 500, 300, 66, 'g16', lbl('eh_proj', 'W [14336 × 7168] bf16', '102.8M params')),
       N('m_block', 1290, 600, 300, 80, 'stack', lbl('MLA + MoE block', 'same shapes as layers 3–60', '11.5B params · own KV cache')),
       N('m_norm', 1290, 715, 300, 46, 'op', lbl('RMSNorm · shared_head.norm')),
-      N('m_head', 1290, 795, 300, 66, 'g16', lbl('Output head', 'same shape as the LM head', '[129280 × 7168]')),
+      N('m_head', 1290, 795, 300, 66, 'g16', lbl('Output head', 'same shape as the LM head', '[7168 × 129280]')),
       N('m_out', 1290, 900, 300, 40, 'io', 'draft logits for token t+2 {{B,129280}}'),
     ];
     const groups = [G('g_mtp', 1060, 150, 460, 820, 'Multi-Token Prediction (optional)', { dashed: true })];
@@ -361,7 +361,7 @@
   I.wdq = {
     title: 'W<sub>DQ</sub> · query down-projection', kind: 'gemm', prec: 'fp8',
     what: 'First half of the low-rank query path. One FP8 GEMM compresses each token from 7168 to a 1536-dim query latent c<sub>Q</sub>. Queries are never cached, so this saves parameters and activation memory rather than KV cache: 11.0M + 37.7M = 48.8M parameters instead of 176M for a full-rank query projection.',
-    formula: 'c<sub>Q</sub> = h · W<sub>DQ</sub><sup>T</sup>',
+    formula: 'c<sub>Q</sub> = h · W<sub>DQ</sub>',
     io: { in: [['h', 'B,S,7168', 'bf16 → fp8 tiles']], out: [['c<sub>Q</sub>', 'B,S,1536', 'bf16']] },
     weights: [{ n: 'W<sub>DQ</sub>', hf: HF('self_attn.q_a_proj.weight'), ref: 'attn.wq_a.weight', shape: [1536, 7168], dt: 'fp8' }],
     code: { ref: 'MLA.wq_a (Linear)', hf: 'DeepseekV3Attention.q_a_proj' },
@@ -379,7 +379,7 @@
   I.wuq = {
     title: 'W<sub>UQ</sub> · query up-projection', kind: 'gemm', prec: 'fp8',
     what: 'Expands the query latent to all 128 heads at once: 128 × 192 = 24,576 outputs per token. Each head gets a 128-dim content part q<sub>nope</sub> that carries no position information and a 64-dim positional part q<sub>pe</sub> that RoPE will rotate.',
-    formula: 'q = ĉ<sub>Q</sub> · W<sub>UQ</sub><sup>T</sup> → view [B, S, 128, 192]',
+    formula: 'q = ĉ<sub>Q</sub> · W<sub>UQ</sub> → view [B, S, 128, 192]',
     io: { in: [['ĉ<sub>Q</sub>', 'B,S,1536', 'bf16']], out: [['q', 'B,S,24576', 'bf16']] },
     weights: [{ n: 'W<sub>UQ</sub>', hf: HF('self_attn.q_b_proj.weight'), ref: 'attn.wq_b.weight', shape: [24576, 1536], dt: 'fp8' }],
     code: { ref: 'MLA.wq_b', hf: 'DeepseekV3Attention.q_b_proj' },
@@ -413,17 +413,17 @@
     code: { ref: "torch.einsum('bshd,hdc->bshc', q_nope, wkv_b[:, :qk_nope_head_dim])", hf: 'not used: HF transformers materialises K/V (variant B)' },
     notes: ['W<sub>UK</sub> and W<sub>UV</sub> are two halves of one checkpoint tensor, kv_b_proj [32768 × 512]. Viewed as [128 heads, 256, 512], rows 0–127 of each head are W<sub>UK</sub> and rows 128–255 are W<sub>UV</sub>.',
       'The reference code dequantizes kv_b_proj to bf16 with weight_dequant on every forward call. Serving engines prepare the absorbed weights once at load time.',
-      'Each head has its own matrix, so this is a batched matmul: 128 GEMMs of [T × 128] · [128 × 512].'],
+      'Each head has its own matrix, so this is a batched matmul: 128 GEMMs of [T × 128] · [512 × 128].'],
     step: 'Weight absorption: q<sub>nope</sub> is multiplied by W<sub>UK</sub>, giving a 512-dim latent-space query q′ {{B,S,128,512}} per head.',
   };
   I.wdkv = {
     title: 'W<sub>DKV</sub> ∥ W<sub>KR</sub> · joint KV down-projection', kind: 'gemm', prec: 'fp8',
     what: 'One FP8 GEMM produces 576 values per token: the 512-dim KV latent c<sub>KV</sub>, shared by the keys and values of all 128 heads, and a 64-dim RoPE key k<sub>pe</sub>, one key shared by all heads in multi-query style (hence the HF name kv_a_proj_with_mqa). These 576 values are everything MLA keeps per token.',
-    formula: '[c<sub>KV</sub> ; k<sub>pe</sub>] = h · [W<sub>DKV</sub> ; W<sub>KR</sub>]<sup>T</sup>',
+    formula: '[c<sub>KV</sub> ; k<sub>pe</sub>] = h · [W<sub>DKV</sub> ; W<sub>KR</sub>]',
     io: { in: [['h', 'B,S,7168', 'bf16 → fp8 tiles']], out: [['[c<sub>KV</sub> ; k<sub>pe</sub>]', 'B,S,576', 'bf16']] },
     weights: [{ n: '[W<sub>DKV</sub> ; W<sub>KR</sub>]', hf: HF('self_attn.kv_a_proj_with_mqa.weight'), ref: 'attn.wkv_a.weight', shape: [576, 7168], dt: 'fp8' }],
     code: { ref: 'MLA.wkv_a', hf: 'DeepseekV3Attention.kv_a_proj_with_mqa' },
-    notes: ['576 / 128 = 4.5, so the fifth row-block of scales covers only 64 rows.'],
+    notes: ['576 / 128 = 4.5, so the fifth block of scales along the output dimension covers only 64 outputs.'],
     step: 'W<sub>DKV</sub> ∥ W<sub>KR</sub> produce the 512-dim latent and the 64-dim RoPE key in one GEMM: {{B,S,576}}.',
   };
   I.kvsp = {
@@ -518,7 +518,7 @@
   I.wo = {
     title: 'W<sub>O</sub> · output projection', kind: 'gemm', prec: 'fp8',
     what: 'Mixes the 128 head outputs back into the 7168-dim residual space. At 117.4M parameters it is the largest matrix in MLA: 63% of the block’s weights.',
-    formula: 'attn_out = o · W<sub>O</sub><sup>T</sup>',
+    formula: 'attn_out = o · W<sub>O</sub>',
     io: { in: [['o', 'B,S,16384', 'bf16 → fp8 tiles']], out: [['attn_out', 'B,S,7168', 'bf16']] },
     weights: [{ n: 'W<sub>O</sub>', hf: HF('self_attn.o_proj.weight'), ref: 'attn.wo.weight', shape: [7168, 16384], dt: 'fp8' }],
     code: { ref: 'MLA.wo (RowParallelLinear)', hf: 'DeepseekV3Attention.o_proj' },
@@ -528,7 +528,7 @@
   I.b1 = {
     title: 'W<sub>UKV</sub> · expand latents to K and V', kind: 'gemm', prec: 'fp8',
     what: 'Applies the full kv_b_proj to latent rows: 512 → 128 × 256 = 32,768 values per key, viewed as [128 heads, 256] and split into a 128-dim K<sub>nope</sub> and a 128-dim V per head. Here it runs over all L keys, as serving engines do for prefill.',
-    formula: '[K<sub>nope</sub> ; V] = ĉ<sub>KV</sub> · W<sub>UKV</sub><sup>T</sup>',
+    formula: '[K<sub>nope</sub> ; V] = ĉ<sub>KV</sub> · W<sub>UKV</sub>',
     io: { in: [['kv_cache', 'B,L,512', 'bf16']], out: [['kv', 'B,L,128,256', 'bf16']] },
     weights: [{ n: 'W<sub>UKV</sub>', hf: HF('self_attn.kv_b_proj.weight'), ref: 'attn.wkv_b.weight', shape: [32768, 512], dt: 'fp8' }],
     code: { ref: "attn_impl='naive': kv = self.wkv_b(self.kv_norm(kv)) on the new tokens", hf: 'DeepseekV3Attention.kv_b_proj' },
@@ -588,7 +588,7 @@
   I.w1 = {
     title: 'W<sub>1</sub> · gate projection', kind: 'gemm', prec: 'fp8',
     what: 'The first of two parallel up-projections, 7168 → 18432. Its output passes through SiLU and gates the other branch.',
-    formula: 'a = h · W<sub>1</sub><sup>T</sup>',
+    formula: 'a = h · W<sub>1</sub>',
     io: { in: [['h', 'B,S,7168', 'bf16 → fp8 tiles']], out: [['a', 'B,S,18432', 'bf16']] },
     weights: [{ n: 'W<sub>1</sub>', hf: HF('mlp.gate_proj.weight'), ref: 'ffn.w1.weight', shape: [18432, 7168], dt: 'fp8' }],
     code: { ref: 'MLP.w1', hf: 'DeepseekV3MLP.gate_proj' },
@@ -597,7 +597,7 @@
   I.w3 = {
     title: 'W<sub>3</sub> · up projection', kind: 'gemm', prec: 'fp8',
     what: 'The second parallel up-projection, 7168 → 18432, multiplied elementwise with the activated gate. Engines usually fuse W<sub>1</sub> and W<sub>3</sub> into one GEMM with 36,864 outputs.',
-    formula: 'b = h · W<sub>3</sub><sup>T</sup>',
+    formula: 'b = h · W<sub>3</sub>',
     io: { in: [['h', 'B,S,7168', 'bf16 → fp8 tiles']], out: [['b', 'B,S,18432', 'bf16']] },
     weights: [{ n: 'W<sub>3</sub>', hf: HF('mlp.up_proj.weight'), ref: 'ffn.w3.weight', shape: [18432, 7168], dt: 'fp8' }],
     code: { ref: 'MLP.w3', hf: 'DeepseekV3MLP.up_proj' },
@@ -614,7 +614,7 @@
   I.w2 = {
     title: 'W<sub>2</sub> · down projection', kind: 'gemm', prec: 'fp8',
     what: 'Projects the 18,432-wide activation back to the model width 7168.',
-    formula: 'ffn_out = g · W<sub>2</sub><sup>T</sup>',
+    formula: 'ffn_out = g · W<sub>2</sub>',
     io: { in: [['g', 'B,S,18432', 'bf16 → fp8 tiles']], out: [['ffn_out', 'B,S,7168', 'bf16']] },
     weights: [{ n: 'W<sub>2</sub>', hf: HF('mlp.down_proj.weight'), ref: 'ffn.w2.weight', shape: [7168, 18432], dt: 'fp8' }],
     code: { ref: 'MLP.w2', hf: 'DeepseekV3MLP.down_proj' },
@@ -643,7 +643,7 @@
   I.R = {
     title: 'Router (gate)', kind: 'route', prec: 'bf16',
     what: 'A linear layer scores each token against all 256 experts. DeepSeek-V3 uses sigmoid affinities (V2 used softmax) and an auxiliary-loss-free balancing bias that only affects which experts are selected. The output is 8 expert indices and 8 mixing weights per token. The dashed box on the left expands the procedure.',
-    formula: 'idx, w = noaux_tc_topk(σ(h · W<sub>g</sub><sup>T</sup>), e)',
+    formula: 'idx, w = noaux_tc_topk(σ(h · W<sub>g</sub>), e)',
     io: { in: [['x', 'T,7168', 'bf16']], out: [['idx', 'T,8', 'int64'], ['w', 'T,8', 'bf16']] },
     weights: [{ n: 'W<sub>g</sub>', hf: HF('mlp.gate.weight'), ref: 'ffn.gate.weight', shape: [256, 7168], dt: 'bf16' },
       { n: 'e (bias)', hf: HF('mlp.gate.e_score_correction_bias'), ref: 'ffn.gate.bias', shape: [256], dt: 'fp32' }],
@@ -653,7 +653,7 @@
   };
   I.r1 = {
     title: 'Router logits', kind: 'g16', prec: 'bf16',
-    what: 'logits = h · W<sub>g</sub><sup>T</sup> → [T, 256]: one affinity logit per expert. HF transformers casts both operands to fp32; the reference code runs it as a bf16 linear.',
+    what: 'logits = h · W<sub>g</sub> → [T, 256]: one affinity logit per expert. HF transformers casts both operands to fp32; the reference code runs it as a bf16 linear.',
     io: { in: [['x', 'T,7168', 'bf16']], out: [['logits', 'T,256', 'fp32']] },
     step: '256 logits per token from one small GEMM {{T,256}}.',
   };
@@ -702,14 +702,14 @@
   I.e1 = {
     title: 'Expert gate projection W<sub>1,i</sub>', kind: 'gemm', prec: 'fp8',
     what: 'Gate projection of routed expert i, 7168 → 2048, run on only the n<sub>i</sub> rows routed to it. Costs below add up all 256 experts: 8T rows in total; weight bytes count the expected number of distinct experts the batch touches.',
-    formula: 'a = x<sub>i</sub> · W<sub>1,i</sub><sup>T</sup>',
+    formula: 'a = x<sub>i</sub> · W<sub>1,i</sub>',
     io: { in: [['x<sub>i</sub>', 'n_i,7168', 'fp8']], out: [['a', 'n_i,2048', 'bf16']] },
     weights: [{ n: 'W<sub>1,i</sub>', hf: HF('mlp.experts.{j}.gate_proj.weight'), ref: 'ffn.experts[j].w1.weight', shape: [2048, 7168], dt: 'fp8' }],
     code: { ref: 'Expert.w1', hf: 'DeepseekV3MLP (expert) .gate_proj' },
     step: 'Each selected expert runs its own small SwiGLU on n<sub>i</sub> rows.',
   };
   I.e3 = Object.assign({}, I.e1, {
-    title: 'Expert up projection W<sub>3,i</sub>', formula: 'b = x<sub>i</sub> · W<sub>3,i</sub><sup>T</sup>',
+    title: 'Expert up projection W<sub>3,i</sub>', formula: 'b = x<sub>i</sub> · W<sub>3,i</sub>',
     io: { in: [['x<sub>i</sub>', 'n_i,7168', 'fp8']], out: [['b', 'n_i,2048', 'bf16']] },
     weights: [{ n: 'W<sub>3,i</sub>', hf: HF('mlp.experts.{j}.up_proj.weight'), ref: 'ffn.experts[j].w3.weight', shape: [2048, 7168], dt: 'fp8' }],
     code: { ref: 'Expert.w3', hf: 'up_proj' }, step: 'Gate and up projections of the expert {{n_i,2048}}.',
@@ -721,7 +721,7 @@
     step: 'SwiGLU inside the expert.',
   };
   I.e2 = Object.assign({}, I.e1, {
-    title: 'Expert down projection W<sub>2,i</sub>', formula: 'E<sub>i</sub>(x<sub>i</sub>) = g · W<sub>2,i</sub><sup>T</sup>',
+    title: 'Expert down projection W<sub>2,i</sub>', formula: 'E<sub>i</sub>(x<sub>i</sub>) = g · W<sub>2,i</sub>',
     what: 'Down projection of routed expert i, 2048 → 7168. Costs add up all experts, as for W<sub>1,i</sub>.',
     io: { in: [['g', 'n_i,2048', 'bf16 → fp8 tiles']], out: [['E<sub>i</sub>(x<sub>i</sub>)', 'n_i,7168', 'bf16']] },
     weights: [{ n: 'W<sub>2,i</sub>', hf: HF('mlp.experts.{j}.down_proj.weight'), ref: 'ffn.experts[j].w2.weight', shape: [7168, 2048], dt: 'fp8' }],
@@ -767,7 +767,7 @@
     title: 'Embedding', kind: 'g16', prec: 'bf16',
     what: 'A lookup table [129280 × 7168] in bf16: each id selects one row. No FLOPs, only a gather of T rows of 14.3 kB. It is not tied to the LM head.',
     io: { in: [['tokens', 'B,S', 'int64']], out: [['x<sub>0</sub>', 'B,S,7168', 'bf16']] },
-    weights: [{ n: 'E', hf: 'model.embed_tokens.weight', ref: 'embed.weight', shape: [129280, 7168], dt: 'bf16' }],
+    weights: [{ n: 'E', hf: 'model.embed_tokens.weight', ref: 'embed.weight', shape: [129280, 7168], dt: 'bf16', lookup: true }],
     code: { ref: 'ParallelEmbedding', hf: 'DeepseekV3Model.embed_tokens' },
     step: 'Each id picks its 7168-dim embedding row → {{B,S,7168}}.',
   };
@@ -809,7 +809,7 @@
   I.head = {
     title: 'LM head', kind: 'g16', prec: 'bf16',
     what: 'Projects the final hidden state onto the vocabulary. It is separate from the embedding (tie_word_embeddings = false) and, at 1.85 GB in bf16, the largest single matrix in the model.',
-    formula: 'logits = h · W<sub>head</sub><sup>T</sup>',
+    formula: 'logits = h · W<sub>head</sub>',
     io: { in: [['h', 'B,7168', 'bf16']], out: [['logits', 'B,129280', 'fp32']] },
     weights: [{ n: 'W<sub>head</sub>', hf: 'lm_head.weight', ref: 'head.weight', shape: [129280, 7168], dt: 'bf16' }],
     code: { ref: 'ColumnParallelLinear(dim, vocab_size)', hf: 'DeepseekV3ForCausalLM.lm_head' },
@@ -833,7 +833,7 @@
   I.m_enorm = { title: 'RMSNorm · enorm', kind: 'op', prec: 'bf16', what: 'RMSNorm on the embedding of token t+1.', weights: [{ n: 'γ', hf: 'model.layers.61.enorm.weight', ref: '–', shape: [7168], dt: 'bf16' }], io: { in: [['e', 'B,S,7168', 'bf16']], out: [['ê', 'B,S,7168', 'bf16']] }, step: '…normalizes the embedding…' };
   I.m_hnorm = { title: 'RMSNorm · hnorm', kind: 'op', prec: 'bf16', what: 'RMSNorm on the main model’s final hidden state for token t. vLLM and SGLang pass the main model’s last hidden states into this norm.', weights: [{ n: 'γ', hf: 'model.layers.61.hnorm.weight', ref: '–', shape: [7168], dt: 'bf16' }], io: { in: [['h<sub>t</sub>', 'B,S,7168', 'bf16']], out: [['ĥ', 'B,S,7168', 'bf16']] }, step: '…and the main model’s hidden state for token t.' };
   I.m_cat = { title: 'Concatenate', kind: 'op', what: 'Joins the two normalized 7168-dim vectors into one 14,336-dim vector per token.', io: { out: [['[ê ; ĥ]', 'B,S,14336', 'bf16']] }, step: 'Both are concatenated → {{B,S,14336}}.' };
-  I.m_proj = { title: 'eh_proj', kind: 'g16', prec: 'bf16', what: 'A linear projection M<sub>k</sub> ∈ ℝ<sup>7168 × 14336</sup> back to the model width. vLLM and SGLang load it as a plain (unquantized) linear layer.', weights: [{ n: 'M', hf: 'model.layers.61.eh_proj.weight', ref: '–', shape: [7168, 14336], dt: 'bf16' }], io: { in: [['x', 'B,S,14336', 'bf16']], out: [['h′', 'B,S,7168', 'bf16']] }, step: 'eh_proj mixes them back to 7168.' };
+  I.m_proj = { title: 'eh_proj', kind: 'g16', prec: 'bf16', what: 'A linear projection M<sub>k</sub> ∈ ℝ<sup>14336 × 7168</sup> back to the model width. vLLM and SGLang load it as a plain (unquantized) linear layer.', weights: [{ n: 'M', hf: 'model.layers.61.eh_proj.weight', ref: '–', shape: [7168, 14336], dt: 'bf16' }], io: { in: [['x', 'B,S,14336', 'bf16']], out: [['h′', 'B,S,7168', 'bf16']] }, step: 'eh_proj mixes them back to 7168.' };
   I.m_block = { title: 'MTP Transformer block', kind: 'stack', what: 'One more MLA + MoE layer with the same shapes as layers 3–60 (11.5B parameters) and its own KV cache.', io: { in: [['h′', 'B,S,7168', 'bf16']], out: [['h″', 'B,S,7168', 'bf16']] }, links: [['Open the MoE layer', 'moe']], step: 'One extra MoE layer…' };
   I.m_norm = { title: 'RMSNorm · shared_head.norm', kind: 'op', prec: 'bf16', what: 'Final norm of the MTP branch.', weights: [{ n: 'γ', hf: 'model.layers.61.shared_head.norm.weight', ref: '–', shape: [7168], dt: 'bf16' }], io: { in: [['h″', 'B,S,7168', 'bf16']], out: [['h', 'B,S,7168', 'bf16']] }, step: '…a final norm…' };
   I.m_head = { title: 'Output head (shared)', kind: 'g16', prec: 'bf16', what: 'The MTP branch shares the main model’s output head. The checkpoint stores a copy as model.layers.61.shared_head.head.', weights: [{ n: 'W<sub>head</sub>', hf: 'model.layers.61.shared_head.head.weight', ref: '–', shape: [129280, 7168], dt: 'bf16' }], io: { in: [['h', 'B,7168', 'bf16']], out: [['logits', 'B,129280', 'fp32']] }, step: '…and the shared head.' };

@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GLM-5.3 Inference Explorer</title>
+<meta name="description" content="Interactive, animated block diagrams of GLM-5.3 (744B MoE) inference: every GEMM, Multi-head Latent Attention, sparse attention with a shared indexer, MoE routing, tensor and weight shapes, FLOPs and cache memory.">
+<meta property="og:title" content="GLM-5.3 Inference Explorer">
+<meta property="og:description" content="Every GEMM, MLA attention, the sparse-attention indexer and IndexShare, MoE routing, tensor shapes, FLOPs and cache memory of GLM-5.3, animated.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='3' width='11' height='8' rx='2' fill='%235a82c4'/%3E%3Crect x='18' y='3' width='11' height='8' rx='2' fill='%23c97f14'/%3E%3Crect x='3' y='21' width='26' height='8' rx='2' fill='%235b9b52'/%3E%3Cpath d='M8.5 11v10M23.5 11v10' stroke='%23888' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css?v=2">
+<script>
+  try { var t = localStorage.getItem('glm53-theme'); if (t) document.documentElement.setAttribute('data-theme', t); } catch (e) {}
+</script>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <a class="home" href="../" title="All models" aria-label="All models">←</a>
+    <div class="brand"><b>GLM-5.3</b><span>inference, block by block</span></div>
+    <nav class="tabs" id="tabs" role="tablist" aria-label="Views">
+      <button data-tab="overview" role="tab">Model</button>
+      <button data-tab="dense" role="tab">Dense layer</button>
+      <button data-tab="moe" role="tab">MoE layer</button>
+      <button data-tab="router" role="tab">Router lab</button>
+      <button data-tab="sparse" role="tab">Sparse attention lab</button>
+      <button data-tab="attention" role="tab">Attention lab</button>
+      <button data-tab="memory" role="tab">Compute &amp; memory</button>
+      <button data-tab="params" role="tab">Parameters</button>
+      <button data-tab="guide" role="tab">Guide</button>
+    </nav>
+    <button class="icon-btn" id="theme" title="Toggle light / dark" aria-label="Toggle light or dark theme">◐</button>
+  </header>
+
+  <div class="toolbar" id="toolbar">
+    <div class="ctl"><span class="tlab">Phase</span>
+      <div class="seg" id="mode"><button data-v="decode">Decode</button><button data-v="prefill">Prefill</button></div></div>
+    <div class="ctl"><label for="inB">Batch B</label><input id="inB" type="number" min="1" max="4096" step="1" value="1"></div>
+    <div class="ctl"><label for="inL" id="lblL">Context L</label>
+      <input id="rngL" type="range" min="0" max="1000" step="1" aria-label="Context length slider">
+      <input id="inL" type="number" min="1" max="1048576" step="1" value="4096"></div>
+    <div class="ctl"><span class="derived" id="derived"></span></div>
+    <div class="ctl diag-only"><span class="tlab">Attention kernel</span>
+      <div class="seg" id="variant"><button data-v="absorbed">Sparse</button><button data-v="materialised">Masked dense</button></div></div>
+    <div class="ctl moe-only"><span class="tlab">Index</span>
+      <div class="seg" id="idx"><button data-v="full">Own indexer</button><button data-v="shared">Reused</button></div></div>
+    <div class="ctl diag-only"><span class="tlab">Shapes</span>
+      <div class="seg" id="shapes"><button data-v="sym">Symbols</button><button data-v="num">Numbers</button></div></div>
+    <div class="ctl diag-only"><label class="chk"><input type="checkbox" id="flow" checked> animate data flow</label></div>
+    <div class="tb-right diag-only"><button class="btn primary" id="play">▶ Walk through</button></div>
+  </div>
+
+  <main>
+    <section class="view diagram" id="view-diagram">
+      <div class="viewport" id="viewport" tabindex="-1">
+        <div class="stage" id="stage"></div>
+        <details class="legend" id="legend" open>
+          <summary>Legend</summary>
+          <div class="lg">
+            <div class="row"><span class="sw cat-gemm"></span>FP8 weight GEMM</div>
+            <div class="row"><span class="sw cat-g16"></span>bf16 weight matmul</div>
+            <div class="row"><span class="sw cat-mm"></span>activation × activation (attention, index score)</div>
+            <div class="row"><span class="sw cat-op"></span>norm, reshape, elementwise</div>
+            <div class="row"><span class="sw cat-mem"></span>cache</div>
+            <div class="row"><span class="sw cat-route"></span>routing and token selection</div>
+            <div class="row"><span class="sw cat-comm"></span>dispatch / combine</div>
+            <div class="hint">B batch · S tokens this step · L context · K = min(2048, L) attended tokens · T = B·S. Weights are [in × out]: y = x · W. Drag to pan, wheel to scroll, Ctrl + wheel or pinch to zoom. Click a block for details.</div>
+          </div>
+        </details>
+        <div class="zoombar">
+          <button id="zin" title="Zoom in" aria-label="Zoom in">+</button>
+          <button id="zout" title="Zoom out" aria-label="Zoom out">−</button>
+          <button id="zfit" title="Fit width" aria-label="Fit to width">⤢</button>
+        </div>
+        <div class="walk" id="walk" role="region" aria-label="Walkthrough">
+          <div class="walk-top">
+            <button class="btn small" id="wprev" title="Previous step (←)">◀</button>
+            <button class="btn small" id="wplay" title="Play / pause (space)">❚❚</button>
+            <button class="btn small" id="wnext" title="Next step (→)">▶</button>
+            <span class="num" id="wnum"></span>
+            <span class="ttl" id="wttl"></span>
+            <select id="wspeed" title="Speed" aria-label="Speed">
+              <option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
+            </select>
+            <label class="chk" title="Keep the current step in view"><input type="checkbox" id="wfollow" checked> follow</label>
+            <button class="btn small" id="wclose" title="Close (Esc)">✕</button>
+          </div>
+          <div class="walk-text" id="wtext"></div>
+          <div class="walk-meta" id="wmeta"></div>
+          <div class="walk-prog"><i id="wprog"></i></div>
+        </div>
+      </div>
+      <aside class="panel" id="panel" aria-live="polite"></aside>
+    </section>
+
+    <section class="view lab-view" id="view-router" hidden></section>
+    <section class="view lab-view" id="view-sparse" hidden></section>
+    <section class="view lab-view" id="view-attention" hidden></section>
+    <section class="view lab-view" id="view-memory" hidden></section>
+    <section class="view lab-view" id="view-params" hidden></section>
+
+    <section class="view lab-view guide" id="view-guide" hidden>
+      <div class="lab">
+        <h1>How to read these diagrams</h1>
+        <p class="lede">This explorer redraws the inference forward pass of GLM-5.3 block by block. Every weight matrix, matrix multiplication, attention step, token selection, cache access and routing decision is a box; every arrow carries the shape of the tensor that flows along it.</p>
+
+        <div class="card">
+          <h2>The model in one paragraph</h2>
+          <p>GLM-5.3 is Z.ai’s (Zhipu AI) open-weight flagship, released in August 2026: 78 layers of width 6144, 744B parameters stored and about 40B used per token, with a context of 1,048,576 tokens. Its skeleton follows DeepSeek-V3: <b>Multi-head Latent Attention</b> in every layer, a dense FFN in the first three layers and a 256-expert <b>Mixture-of-Experts</b> FFN in the other 75. What sets it apart is how it reaches a one-million-token context: attention is <b>sparse</b> (each token attends to at most 2,048 earlier tokens, chosen by a small scoring network called the indexer), and only 21 of the 78 layers run that indexer while the rest <b>reuse</b> its choice. According to its model card, GLM-5.3 uses the same base model as GLM-5.2 and differs only in post-training, so this is the GLM-5.2 architecture as well.</p>
+        </div>
+
+        <div class="card">
+          <h2>Tabs</h2>
+          <ul>
+            <li><b>Model</b>: embedding, the 3 dense and 75 MoE layers, the LM head, the decode loop, the cache and the optional Multi-Token Prediction module.</li>
+            <li><b>Dense layer</b> and <b>MoE layer</b>: one Transformer layer each, with attention and the indexer on top and the FFN below.</li>
+            <li><b>Router lab</b>: watch the sigmoid router choose 8 of 256 experts for one token, and see how the load-balancing bias evens out expert load over a batch.</li>
+            <li><b>Sparse attention lab</b>: how the indexer picks tokens, what is lost by not attending to the rest, the layer schedule of IndexShare, and what both do to cost at long context.</li>
+            <li><b>Attention lab</b>: what the cache holds, prefill versus decode under sparse attention, the two attention kernels, and the 32 RoPE frequencies.</li>
+            <li><b>Compute &amp; memory</b>: cache size, FLOPs per token, expert-weight traffic and a per-operation cost table for the current settings.</li>
+            <li><b>Parameters</b>: where the 744B parameters live and which 40B a token actually uses.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2>Notation</h2>
+          <ul>
+            <li><b>B</b> batch size (sequences processed together).</li>
+            <li><b>S</b> tokens processed in this forward step. Prefill: S is the prompt length. Decode: S = 1.</li>
+            <li><b>L</b> context length: tokens already cached plus S. In prefill L = S, in decode L = past tokens + 1.</li>
+            <li><b>K</b> = min(2048, L), the number of earlier tokens a query actually attends to.</li>
+            <li><b>T</b> = B·S, the number of rows in every token-wise GEMM. <b>n<sub>i</sub></b> = tokens routed to expert i (8T / 256 on average).</li>
+            <li>Weights are written <b>[in × out]</b> and applied as a plain GEMM, y = x · W: T rows of activations times an [in × out] matrix give T rows of outputs. PyTorch and the checkpoint store the transpose, [out × in]; the side panel shows that stored shape next to each tensor name.</li>
+            <li>Names in the side panel are the Hugging Face <code>transformers</code> classes (<code>modeling_glm_moe_dsa.py</code>) and the tensor names in the checkpoint, where <code>{i}</code> is the layer index.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2>Colours</h2>
+          <div class="legend-grid">
+            <div class="row"><span class="sw cat-gemm"></span>FP8 weight GEMM</div>
+            <div class="row"><span class="sw cat-g16"></span>bf16 weight matmul (dashed)</div>
+            <div class="row"><span class="sw cat-mm"></span>activation × activation matmul</div>
+            <div class="row"><span class="sw cat-op"></span>norm, reshape, elementwise</div>
+            <div class="row"><span class="sw cat-mem"></span>cache (persistent memory)</div>
+            <div class="row"><span class="sw cat-route"></span>routing and token selection</div>
+            <div class="row"><span class="sw cat-comm"></span>token dispatch / combine (all-to-all)</div>
+            <div class="row"><span class="sw cat-stack"></span>a stack of layers</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>FP8 checkpoint</h2>
+          <p>Z.ai publishes two sets of weights: <code>zai-org/GLM-5.3</code> in FP8 (756 GB) and <code>zai-org/GLM-5.3-BF16</code> (1.5 TB). The diagrams show the FP8 one. Every solid-blue GEMM stores its weight in FP8 (e4m3) with one fp32 scale per 128 × 128 block (<code>weight_scale_inv</code>); activations are quantized dynamically. The embedding, LM head, every norm, the router and the indexer’s head-weight projection stay in bf16; the router’s selection bias is fp32.</p>
+        </div>
+
+        <div class="card">
+          <h2>Costs and the roofline</h2>
+          <p>The side panel reports FLOPs (one multiply-add = 2 FLOPs), weight bytes read and activation bytes moved for one layer at the toolbar settings. Sparse-attention costs count K = min(2048, visible tokens) keys per query; indexer costs count every visible token. The roofline bar compares arithmetic intensity (FLOPs per byte) with the ridge point of one H200 (1,979 TFLOPS dense FP8, 4.8 TB/s HBM, 141 GB), the GPU the vLLM recipe sizes the FP8 checkpoint for (eight of them): left of the ridge an operation is limited by memory bandwidth, right of it by compute. These are idealized single-device numbers; real deployments split the model over many GPUs.</p>
+        </div>
+
+        <div class="card">
+          <h2>Keyboard</h2>
+          <p><span class="kbd">←</span> <span class="kbd">→</span> previous / next walkthrough step · <span class="kbd">Space</span> play or pause · <span class="kbd">Esc</span> close the walkthrough · <span class="kbd">F</span> fit to width · <span class="kbd">+</span> <span class="kbd">−</span> zoom · <span class="kbd">1</span>–<span class="kbd">9</span> switch tabs.</p>
+          <p class="muted small">The address bar keeps the current tab, block and settings, so a copied link opens the same view.</p>
+        </div>
+
+        <div class="card">
+          <h2>Sources</h2>
+          <ul>
+            <li><a href="https://huggingface.co/zai-org/GLM-5.3" target="_blank" rel="noopener">zai-org/GLM-5.3</a> and <a href="https://huggingface.co/zai-org/GLM-5.3-BF16" target="_blank" rel="noopener">GLM-5.3-BF16</a> on Hugging Face: <a href="https://huggingface.co/zai-org/GLM-5.3-BF16/blob/main/config.json" target="_blank" rel="noopener">config.json</a> (every hyper-parameter used here), the model card and the tensor shapes in the safetensors headers.</li>
+            <li>Hugging Face transformers: <a href="https://github.com/huggingface/transformers/blob/main/src/transformers/models/glm_moe_dsa/modeling_glm_moe_dsa.py" target="_blank" rel="noopener">modeling_glm_moe_dsa.py</a> (the forward pass whose names appear in the panel) and <code>cache_utils.py</code> (what the cache holds).</li>
+            <li>Z.ai, <a href="https://arxiv.org/abs/2602.15763" target="_blank" rel="noopener">GLM-5 technical report</a> (arXiv 2602.15763) and <a href="https://arxiv.org/abs/2603.12201" target="_blank" rel="noopener">IndexCache: Accelerating Sparse Attention via Cross-Layer Index Reuse</a> (arXiv 2603.12201).</li>
+            <li>Serving recipes: <a href="https://recipes.vllm.ai/zai-org/GLM-5.3" target="_blank" rel="noopener">vLLM</a> and <a href="https://docs.sglang.io/cookbook/autoregressive/GLM/GLM-5.3" target="_blank" rel="noopener">SGLang</a>.</li>
+          </ul>
+          <p class="muted small">Known simplifications: costs ignore tensor, expert and data parallelism and communication time; expert weight traffic assumes uniform routing; the labs use simulated scores, not the real checkpoint; how the MTP pieces connect is inferred from tensor names. The parameter count is the main model (743.4B); the checkpoint also holds the MTP layer (753.3B in total). The 2.9× figure for IndexShare is Z.ai’s; the FLOP curves on this site come from the simple cost model described above and were not measured.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="tt" id="tt"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script src="model.js?v=2"></script>
+<script src="graph.js?v=2"></script>
+<script src="labs.js?v=2"></script>
+<script src="app.js?v=2"></script>
+</body>
+</html>

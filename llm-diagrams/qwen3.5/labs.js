@@ -167,7 +167,7 @@
     function narration(sg) {
       const R = st.res;
       switch (sg) {
-        case 0: return '<b>Logits.</b> The router GEMM gives one logit per expert: logits = x · W<sub>g</sub><sup>T</sup> → [512]. There is no bias. Bright cells are experts this token has a high affinity for.';
+        case 0: return '<b>Logits.</b> The router GEMM gives one logit per expert: logits = x · W<sub>g</sub> → [512]. There is no bias. Bright cells are experts this token has a high affinity for.';
         case 1: return '<b>Softmax.</b> The 512 logits become probabilities that sum to 1 (colours are on a log scale). The experts compete: a strong favourite pushes all others down.';
         case 2: return '<b>Top-10.</b> The 10 most probable experts are kept: ' + R.idx.join(', ') + ' (numbered by rank). Together they hold ' + (R.sum * 100).toFixed(1) + '% of the probability mass; the other 502 experts are not run.';
         case 3: return '<b>Renormalize.</b> The 10 probabilities are divided by their sum (' + R.sum.toFixed(3) + '), so this token’s mixing weights add up to exactly 1: ' + R.w.map(v => v.toFixed(3)).join(', ') + '.';
@@ -177,11 +177,11 @@
     function mathFor(sg) {
       const R = st.res, i0 = R.idx[0];
       return [
-        'logits[i] = Σ<sub>c</sub> x[c] · W<sub>g</sub>[i, c] &nbsp;(4096 MACs × 512 experts)<br>expert ' + i0 + ': logit = ' + st.lg[i0].toFixed(4),
+        'logits[i] = Σ<sub>c</sub> x[c] · W<sub>g</sub>[c, i] &nbsp;(4096 MACs × 512 experts)<br>expert ' + i0 + ': logit = ' + st.lg[i0].toFixed(4),
         'p[i] = e<sup>logit[i]</sup> / Σ<sub>j</sub> e<sup>logit[j]</sup><br>expert ' + i0 + ': p = ' + st.p[i0].toFixed(4) + '<br>uniform would be 1/512 = 0.0020',
         'idx = top-10(p) = [' + R.idx.join(', ') + ']<br>Σ p[idx] = ' + R.sum.toFixed(4),
         'w = p[idx] / Σ p[idx]<br>= [' + R.raw.map(v => v.toFixed(3)).join(', ') + '] / ' + R.sum.toFixed(3) + '<br>Σ w = ' + d3.sum(R.w).toFixed(3),
-        'y = Σ<sub>k</sub> w<sub>k</sub> · E<sub>idx k</sub>(x) &nbsp;+&nbsp; σ(x · w<sub>sg</sub><sup>T</sup>) · E<sub>shared</sub>(x)<br>11 SwiGLU FFNs of width 1024 run for this token: 11 × 12.6M = 138M weights out of 6.46B in the layer',
+        'y = Σ<sub>k</sub> w<sub>k</sub> · E<sub>idx k</sub>(x) &nbsp;+&nbsp; σ(x · w<sub>sg</sub>) · E<sub>shared</sub>(x)<br>11 SwiGLU FFNs of width 1024 run for this token: 11 × 12.6M = 138M weights out of 6.46B in the layer',
       ][sg];
     }
     function go(sg, animate) { st.stage = Math.max(0, Math.min(TOTAL - 1, sg)); render(animate !== false); }

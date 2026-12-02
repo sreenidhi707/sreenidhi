@@ -339,15 +339,17 @@
         tensorRows(inf.io.in || [], 'IN') + tensorRows(inf.io.out || [], 'OUT') + '</table>';
     }
     if (inf.weights) {
-      h += '<h3>Weights</h3><table class="kv"><tr><th>tensor</th><th>shape</th><th class="num">params</th></tr>';
+      h += '<h3>Weights</h3><table class="kv"><tr><th>tensor</th><th>shape [in × out]</th><th class="num">params</th></tr>';
       inf.weights.forEach(w => {
         const p = w.shape.reduce((a, b) => a * b, 1);
+        const swap = w.shape.length === 2 && !w.lookup;   // shown as [in × out]; the checkpoint stores [out × in]
+        const disp = swap ? [w.shape[1], w.shape[0]] : w.shape;
         const dt = w.dt;
         let bytes = p * dtBytes(dt);
         const extra = '';
         h += '<tr><td>' + w.n + '<div class="small muted">' + dt + (w.note ? ', ' + w.note : '') + ' · ' + F.si(bytes, 'B') + '</div></td>' +
-          '<td class="mono">[' + w.shape.join(' × ') + ']' + extra + '</td><td class="num">' + F.int(p) + '</td></tr>' +
-          '<tr><td colspan="3" class="mono muted small">' + w.hf + '</td></tr>';
+          '<td class="mono">[' + disp.join(' × ') + ']' + extra + '</td><td class="num">' + F.int(p) + '</td></tr>' +
+          '<tr><td colspan="3" class="mono muted small">' + w.hf + ' · stored [' + w.shape.join(', ') + ']' + (swap ? ' = [out, in]' : '') + '</td></tr>';
       });
       h += '</table>';
     }

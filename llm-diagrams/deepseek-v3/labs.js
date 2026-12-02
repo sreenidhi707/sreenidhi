@@ -219,7 +219,7 @@
       const R = st.res, e = st.e;
       const kept = R.keep.slice().sort((a, b) => a - b);
       switch (sg) {
-        case 0: return '<b>Logits.</b> The router GEMM gives one logit per expert: logits = h · W<sub>g</sub><sup>T</sup> → [256]. Bright cells are experts this token has a high affinity for.';
+        case 0: return '<b>Logits.</b> The router GEMM gives one logit per expert: logits = h · W<sub>g</sub> → [256]. Bright cells are experts this token has a high affinity for.';
         case 1: return '<b>Sigmoid.</b> s = σ(logits) lies in (0, 1). Unlike a softmax, each expert’s affinity is independent of the others. These raw scores will become the mixing weights.';
         case 2: return st.useBias
           ? '<b>Add the bias.</b> s<sub>b</sub> = s + e. The bias was learned to push traffic away from popular experts (here it ranges from ' + d3.min(e).toFixed(3) + ' to +' + d3.max(e).toFixed(3) + '). It changes the ranking but never the weights.'
@@ -234,7 +234,7 @@
     function mathFor(sg) {
       const R = st.res, i0 = R.idx[0];
       const rows = [
-        'logits[i] = Σ<sub>c</sub> h[c] · W<sub>g</sub>[i, c] &nbsp;(7168 MACs × 256 experts)<br>expert ' + i0 + ': logit = ' + st.lg[i0].toFixed(4),
+        'logits[i] = Σ<sub>c</sub> h[c] · W<sub>g</sub>[c, i] &nbsp;(7168 MACs × 256 experts)<br>expert ' + i0 + ': logit = ' + st.lg[i0].toFixed(4),
         's[i] = 1 / (1 + e<sup>−logit[i]</sup>)<br>expert ' + i0 + ': s = ' + st.s[i0].toFixed(4),
         's<sub>b</sub>[i] = s[i] + e[i]<br>expert ' + i0 + ': ' + st.s[i0].toFixed(4) + ' + (' + (st.useBias ? st.e[i0].toFixed(4) : '0') + ') = ' + R.sb[i0].toFixed(4),
         'score[g] = top1(s<sub>b</sub>[g]) + top2(s<sub>b</sub>[g])<br>best group: ' + R.keep[0] + ' → ' + R.gs[R.keep[0]].toFixed(4),
@@ -515,7 +515,7 @@
       const op = (y, s) => { items.push({ y, x, op: s }); x += 26; };
       const row = (y, title, list) => { x = 150; items.push({ y, x: 0, title }); list(); };
       row(60, 'Materialised', () => {
-        mat(60, L, 512, 'c<KV>', 'L × 512', 'var(--mem-s)'); op(60, '·'); mat(60, 512, 128, 'W_UK^T', '512 × 128', 'var(--gemm-s)'); op(60, '='); mat(60, L, 128, 'K', 'L × 128', 'var(--op-s)');
+        mat(60, L, 512, 'c<KV>', 'L × 512', 'var(--mem-s)'); op(60, '·'); mat(60, 512, 128, 'W_UK', '512 × 128', 'var(--gemm-s)'); op(60, '='); mat(60, L, 128, 'K', 'L × 128', 'var(--op-s)');
         x += 20; mat(60, 1, 128, 'q_nope', '1 × 128', 'var(--blue)'); op(60, '·'); mat(60, 128, L, 'K^T', '128 × L', 'var(--op-s)'); op(60, '='); mat(60, 1, L, 'scores', '1 × L', 'var(--mm-s)');
       });
       row(230, 'Absorbed', () => {

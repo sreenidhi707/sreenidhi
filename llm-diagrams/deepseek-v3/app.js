@@ -358,25 +358,27 @@
         tensorRows(inf.io.in || [], 'IN') + tensorRows(inf.io.out || [], 'OUT') + '</table>';
     }
     if (inf.weights) {
-      h += '<h3>Weights</h3><table class="kv"><tr><th>tensor</th><th>shape</th><th class="num">params</th></tr>';
+      h += '<h3>Weights</h3><table class="kv"><tr><th>tensor</th><th>shape [in × out]</th><th class="num">params</th></tr>';
       inf.weights.forEach(w => {
         const p = w.shape.reduce((a, b) => a * b, 1);
+        const swap = w.shape.length === 2 && !w.lookup;   // shown as [in × out]; the checkpoint stores [out × in]
+        const disp = swap ? [w.shape[1], w.shape[0]] : w.shape;
         const dt = w.dt;
         let bytes = p * dtBytes(dt);
         let extra = '';
         if (dt === 'fp8' && w.shape.length === 2) {
           const sc = M.cost.scaleCount(w.shape[0], w.shape[1]);
           bytes += 4 * sc;
-          extra = '<div class="muted small">+ weight_scale_inv [' + Math.ceil(w.shape[0] / 128) + ' × ' + Math.ceil(w.shape[1] / 128) + '] fp32</div>';
+          extra = '<div class="muted small">+ weight_scale_inv [' + Math.ceil(w.shape[1] / 128) + ' × ' + Math.ceil(w.shape[0] / 128) + '] fp32</div>';
         }
         h += '<tr><td>' + w.n + '<div class="small muted">' + dt + (w.note ? ', ' + w.note : '') + ' · ' + F.si(bytes, 'B') + '</div></td>' +
-          '<td class="mono">[' + w.shape.join(' × ') + ']' + extra + '</td><td class="num">' + F.int(p) + '</td></tr>' +
-          '<tr><td colspan="3" class="mono muted small">' + w.hf + '</td></tr>';
+          '<td class="mono">[' + disp.join(' × ') + ']' + extra + '</td><td class="num">' + F.int(p) + '</td></tr>' +
+          '<tr><td colspan="3" class="mono muted small">' + w.hf + ' · stored [' + w.shape.join(', ') + ']' + (swap ? ' = [out, in]' : '') + '</td></tr>';
       });
       h += '</table>';
       const w0 = inf.weights[0];
       if (w0.dt === 'fp8' && w0.shape.length === 2) {
-        h += '<div class="fp8">' + fp8Grid(w0.shape[0], w0.shape[1]) + '</div>' +
+        h += '<div class="fp8">' + fp8Grid(w0.shape[1], w0.shape[0]) + '</div>' +
           '<p class="small muted">FP8 e4m3 weights with one fp32 scale per 128 × 128 block. The input is quantized on the fly per 1 × 128 tile along the inner dimension, the tensor cores accumulate in fp32 and the output is written in bf16 (DeepGEMM).</p>';
       }
     }

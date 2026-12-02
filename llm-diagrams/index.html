@@ -60,6 +60,12 @@
       <div class="tags"><span class="tag">Gated DeltaNet</span><span class="tag">GQA 32:2</span><span class="tag">MoE 512 × top-10</span><span class="tag">MTP</span></div>
       <div class="go">Open the explorer →</div>
     </a>
+    <a class="card" href="glm-5.3/">
+      <h2>GLM-5.3</h2>
+      <p>744B-parameter MoE with latent attention and a 1M-token context: each token attends to 2,048 others picked by an indexer that only 21 of 78 layers run.</p>
+      <div class="tags"><span class="tag">MLA</span><span class="tag">Sparse attention</span><span class="tag">IndexShare</span><span class="tag">MoE 256 × top-8</span><span class="tag">FP8</span></div>
+      <div class="go">Open the explorer →</div>
+    </a>
     <a class="card" href="context-parallel/">
       <h2>Context parallel vs sequence parallel</h2>
       <p>Explainer: sharding the token axis. Sequence parallel, context parallel, and ATOM's prefill (PCP) and decode (DCP) context parallel, with simulations and projections.</p>

@@ -11,7 +11,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='3' width='11' height='8' rx='2' fill='%238a67aa'/%3E%3Crect x='18' y='3' width='11' height='8' rx='2' fill='%235b9b52'/%3E%3Crect x='3' y='21' width='26' height='8' rx='2' fill='%23c97f14'/%3E%3Cpath d='M8.5 11v10M23.5 11v10' stroke='%23888' stroke-width='2'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 <script>
   try { var t = localStorage.getItem('qw35-theme'); if (t) document.documentElement.setAttribute('data-theme', t); } catch (e) {}
 </script>
@@ -63,7 +63,7 @@
             <div class="row"><span class="sw cat-mem"></span>cache: K/V rows or DeltaNet state</div>
             <div class="row"><span class="sw cat-route"></span>routing</div>
             <div class="row"><span class="sw cat-comm"></span>dispatch / combine</div>
-            <div class="hint">B batch · S tokens this step · L context · T = B·S. Weights are [out × in]. Drag to pan, wheel to scroll, Ctrl + wheel or pinch to zoom. Click a block for details.</div>
+            <div class="hint">B batch · S tokens this step · L context · T = B·S. Weights are [in × out]: y = x · W. Drag to pan, wheel to scroll, Ctrl + wheel or pinch to zoom. Click a block for details.</div>
           </div>
         </details>
         <div class="zoombar">
@@ -128,7 +128,7 @@
             <li><b>S</b> tokens processed in this forward step. Prefill: S is the prompt length. Decode: S = 1.</li>
             <li><b>L</b> context length seen by attention: tokens already cached plus S. In prefill L = S, in decode L = past tokens + 1.</li>
             <li><b>T</b> = B·S, the number of rows in every token-wise GEMM. <b>n<sub>i</sub></b> = tokens routed to expert i (10T / 512 on average).</li>
-            <li>Weights are written <b>[out × in]</b> and applied as y = x · W<sup>T</sup>, as in PyTorch.</li>
+            <li>Weights are written <b>[in × out]</b> and applied as a plain GEMM, y = x · W: T rows of activations times an [in × out] matrix give T rows of outputs. PyTorch and the checkpoint store the transpose, [out × in]; the side panel shows that stored shape next to each tensor name.</li>
             <li>Names in the side panel are the Hugging Face <code>transformers</code> classes (<code>modeling_qwen3_5_moe.py</code>) and the tensor names in the checkpoint, where <code>{i}</code> is the layer index.</li>
           </ul>
         </div>
@@ -180,9 +180,9 @@
 <div class="tt" id="tt"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
-<script src="model.js?v=3"></script>
-<script src="graph.js?v=3"></script>
-<script src="labs.js?v=3"></script>
-<script src="app.js?v=3"></script>
+<script src="model.js?v=4"></script>
+<script src="graph.js?v=4"></script>
+<script src="labs.js?v=4"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>
