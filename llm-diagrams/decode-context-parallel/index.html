@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Decode context parallel, explained</title>
+<meta name="description" content="What decode context parallel (DCP) sharding is, what breaks without it, what it costs, and how it combines with tensor parallel and tensor-expert parallel. Starts from plain multi-head attention, with tabs for GQA, MQA and MLA.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../context-parallel/style.css?v=2">
+<style>
+  .kv2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+  .tank { border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: var(--bg); }
+  .tank h4 { margin: 0 0 6px; font-size: 14px; }
+  .tank .tube { height: 150px; border: 1.5px solid var(--neutral-s); border-radius: 8px; position: relative; overflow: hidden; background: var(--empty-f); }
+  .tank .fill { position: absolute; left: 0; right: 0; bottom: 0; transition: height .25s linear, background .3s; }
+  .tank .cap { position: absolute; left: 6px; top: 5px; font: 11px var(--mono); color: var(--ink); background: var(--panel); padding: 1px 6px; border-radius: 5px; z-index: 1; }
+  .tank .nums { font: 12.5px var(--mono); margin-top: 8px; line-height: 1.6; }
+  .tank .nums b.bad { color: var(--bad); } .tank .nums b.good { color: var(--ok); }
+  .rcards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 640px) { .rcards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .rc { border: 1.5px solid var(--line); border-radius: 12px; padding: 9px 10px; background: var(--bg); font-size: 12px; }
+  .rc b { font-size: 13px; } .rc .l { color: var(--muted); font-size: 11px; margin-top: 5px; }
+  .rc .hs { display: flex; gap: 2px; flex-wrap: wrap; margin-top: 2px; }
+  .rc .hs i { width: 9px; height: 12px; border-radius: 2px; background: var(--empty-f); display: block; }
+  .rc .strip { display: flex; gap: 1px; margin-top: 3px; }
+  .rc .strip i { flex: 1; height: 12px; border-radius: 1.5px; background: var(--empty-f); display: block; }
+  .rc .grp { font: 600 10.5px var(--mono); padding: 1px 7px; border-radius: 999px; color: #fff; float: right; }
+  .qa { border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 10px; background: var(--panel); padding: 10px 14px; margin: 12px 0; max-width: 800px; }
+  .qa b { display: block; margin-bottom: 2px; }
+
+.gv-wrap.full { position: fixed; inset: 0; z-index: 60; background: var(--bg); padding: 12px 14px; display: flex; flex-direction: column; overflow: auto; }
+.gv-wrap.full .gv { flex: 1; height: auto; min-height: 300px; }
+.gv-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 6px 0 8px; font-size: 13px; }
+.gv-bar .hint { color: var(--muted); font-size: 12.5px; margin-left: auto; }
+.gv { position: relative; height: min(66vh, 500px); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; cursor: grab; touch-action: none; user-select: none;
+  background-color: var(--bg); background-image: radial-gradient(var(--grid) 1.2px, transparent 1.3px); background-size: 22px 22px; }
+.gv.dragging { cursor: grabbing; }
+.fig .gv svg { width: 100%; height: 100%; }
+.gv-stage { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; cursor: pointer; }
+.gv-stage:hover { stroke: var(--blue); }
+.gv-stage.sel { stroke: var(--accent); stroke-width: 3; }
+#gv-sum td { font-size: 12.5px; min-width: 130px; } #gv-sum td:first-child { white-space: normal; }
+#gv-sum .dcp-row td { background: var(--accent-soft); }
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="home" href="../" title="All diagrams">←</a>
+  <div class="brand"><b>Decode context parallel, explained</b><span>Starts from plain multi-head attention on 4 chips</span></div>
+  <button class="icon-btn" id="theme" title="Toggle light / dark" aria-label="Toggle theme">◐</button>
+</header>
+
+<div class="wrap">
+<nav class="toc" id="toc">
+  <a href="#base">1 · Start with plain MHA</a>
+  <a href="#problem">2 · The problem</a>
+  <a href="#without">3 · What happens without it</a>
+  <a href="#how">4 · How DCP works</a>
+  <a href="#matrix">5 · The matrices and collectives</a>
+  <a href="#merge">6 · Why the answer is still exact</a>
+  <a href="#perf">7 · Performance implications</a>
+  <a href="#tp">8 · Coupling with TP</a>
+  <a href="#tep">9 · Coupling with TEP</a>
+  <a href="#recap">10 · Recap</a>
+</nav>
+
+<main>
+<section class="hero">
+  <div class="kicker">Sharding explainer</div>
+  <h1>Decode context parallel: cut the KV cache by token when you can't cut it by head</h1>
+  <p class="lede">While a model writes its answer it keeps notes on everything said so far: the KV cache. Tensor parallel (TP) splits those notes between chips by attention head. That works well for plain multi-head attention. It fails for attention types that share notes between heads, and every chip ends up with the same copy. Decode context parallel (DCP) splits the notes by token instead.</p>
+  <div class="callout plain"><b>The example used throughout</b><p>One small layer on <b>4 chips</b>: hidden size 512, 8 query heads of 64 numbers each, so 2 heads per chip. The baseline is <b>MHA</b>. Tabs switch to <b>GQA</b>, <b>MQA</b> and <b>MLA</b>; a tab changed in one figure changes in all of them.</p></div>
+  <div class="qa"><b>The five questions, answered in one line each</b>
+    <ul>
+      <li><b style="display:inline">Problem:</b> when there are fewer KV heads than chips, TP copies the KV cache instead of splitting it.</li>
+      <li><b style="display:inline">Without it:</b> same answers, but KV memory fills up sooner, so fewer and shorter conversations fit.</li>
+      <li><b style="display:inline">Performance:</b> more capacity per chip, for some extra chip-to-chip traffic in every attention layer.</li>
+      <li><b style="display:inline">With TP:</b> DCP adds no chips. It groups the TP chips you already have.</li>
+      <li><b style="display:inline">With TEP:</b> DCP only touches the attention half of a layer. The expert-parallel half is unchanged.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- 1 -->
+<section id="base">
+<h2><span class="n">01</span>Start with plain MHA: nothing is wrong</h2>
+<p>Each attention <b>head</b> asks its own question about the conversation (the query, Q) and looks it up in stored notes (keys K and values V). In multi-head attention every head has its own notes. So the K cache is a matrix with one row per token and one block of 64 columns per head: <code>L × 512</code> for 8 heads. V is the same shape.</p>
+<p>Tensor parallel deals the 8 heads to 4 chips, two each. That cuts the cache along its <b>columns</b>: each chip stores <code>L × 128</code>. Below, colour means "stored on this chip".</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Interactive</span><b>Who stores what?</b></div>
+  <div class="controls"><span class="ctl">Attention type <div class="arch-tabs"></div></span><span class="ctl">Sharding <div id="hd-d"></div></span></div>
+  <div id="hd-svg"></div>
+  <div class="stats" id="hd-stats"></div>
+  <div class="note" id="hd-note"></div>
+</div>
+</section>
+
+<!-- 2 -->
+<section id="problem">
+<h2><span class="n">02</span>The problem: too few columns to go round</h2>
+<p>Because MHA's cache is large, many newer models let heads share notes. Fewer KV heads means fewer columns:</p>
+<ul>
+  <li><b>MHA</b>: 8 KV heads, one per query head. <code>L × 512</code></li>
+  <li><b>GQA</b> (grouped-query): 2 KV heads, each shared by 4 query heads. <code>L × 128</code></li>
+  <li><b>MQA</b> (multi-query): 1 KV head shared by all 8. <code>L × 64</code></li>
+  <li><b>MLA</b> (multi-head latent): one compressed vector per token, read by every head. <code>L × 128</code></li>
+</ul>
+<p>Two columns cannot be dealt to four chips, and neither can one. Every chip still has query heads that need those notes, so each keeps a copy. The saving the model was designed for is partly thrown away. Here is how much one chip stores per token in this example:</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Calculated</span><b>Numbers stored per chip, per token, per layer (TP 4)</b></div>
+  <div class="bars" id="cmp-bars"></div>
+  <div class="note">Look at GQA and MQA without DCP: both 128. MQA's whole cache is half the size of GQA's, yet <b>each chip stores exactly as much</b>, because MQA is copied 4 times and GQA only twice. DCP gives the saving back.</div>
+</div>
+</section>
+
+<!-- 3 -->
+<section id="without">
+<h2><span class="n">03</span>What happens if you don't do it</h2>
+<p>Nothing breaks. The answers are identical. You run out of KV memory sooner, because part of what the chips store is duplicates. That hurts in three ways:</p>
+<ul>
+  <li><b>Fewer conversations at once.</b> Each live conversation's cache must be in chip memory while it is being decoded. When memory is full, new requests wait.</li>
+  <li><b>A smaller prefix cache.</b> Chat and agent requests repeat a long history plus a little more. If the old cache is still around, that history need not be read again. Under memory pressure it gets evicted, and the next request pays for prefill again.</li>
+  <li><b>A lower context ceiling.</b> One very long conversation has to fit in each chip's share of memory.</li>
+</ul>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Simulation</span><b>Fill the chips with conversations</b></div>
+  <p class="fig-sub">Each tank is one chip's KV memory. Assumes 32 layers like the example and 16-bit numbers. Budget and context length are placeholders; set your own.</p>
+  <div class="controls"><span class="ctl">Attention type <div class="arch-tabs"></div></span>
+    <button class="btn primary" id="sim-play">▶ Play</button><button class="btn" id="sim-reset">Reset</button>
+    <label class="ctl">Context per conversation <select id="sim-l"><option value="16384">16K</option><option value="32768">32K</option><option value="65536" selected>64K</option><option value="131072">128K</option></select></label>
+    <label class="ctl">KV budget per chip <input type="range" id="sim-g" min="10" max="120" value="40"><output id="sim-g-o"></output></label>
+  </div>
+  <div class="kv2">
+    <div class="tank"><h4>TP 4 only</h4><div class="tube"><div class="fill" id="sim-f0"></div><div class="cap" id="sim-c0"></div></div><div class="nums" id="sim-n0"></div></div>
+    <div class="tank"><h4 id="sim-h1"></h4><div class="tube"><div class="fill" id="sim-f1"></div><div class="cap" id="sim-c1"></div></div><div class="nums" id="sim-n1"></div></div>
+  </div>
+  <div class="note" id="sim-note"></div>
+</div>
+</section>
+
+<!-- 4 -->
+<section id="how">
+<h2><span class="n">04</span>How DCP works</h2>
+<h3>Step one: deal the notes out like cards</h3>
+<p>Instead of every chip storing every token's notes, token 0 goes to chip 0, token 1 to chip 1, token 2 to chip 2, token 3 to chip 3, token 4 back to chip 0, and so on. With DCP 4, each chip stores every fourth token. Dealing one at a time (rather than giving chip 0 the first quarter of the conversation) keeps the chips level as the conversation grows by one token per step.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Animation</span><b>Dealing the cache, one DCP group of 4</b></div>
+  <div class="controls"><button class="btn primary" id="deal-play">▶ Deal</button><button class="btn" id="deal-reset">Reset</button><span class="step-n" id="deal-n"></span></div>
+  <div id="deal-svg"></div>
+</div>
+<h3>Step two: fix the problem you just created</h3>
+<p>Before, a chip could finish attention for its own heads alone, because it had all the notes they needed. Now each chip has only some of the tokens. No chip can answer any head's question by itself. So the group cooperates: <b>every chip answers every head's question, but only using the tokens it stores</b>, and then the partial answers are combined.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Animation</span><b>One decode step in one attention layer</b></div>
+  <p class="fig-sub">Block colour = the chip that owns those query heads. On MHA this is a "what if": it shows the steps clearly but saves no memory. GQA works in two pairs instead of one group of four.</p>
+  <div class="controls"><span class="ctl">Attention type <div class="arch-tabs"></div></span></div>
+  <div class="stepper"><button class="btn" id="ds-prev">← Back</button><button class="btn primary" id="ds-next">Next →</button><button class="btn" id="ds-play">▶ Auto-play</button><div class="dots" id="ds-dots"></div><span class="step-n" id="ds-n"></span></div>
+  <div id="ds-svg"></div>
+  <div class="note" id="ds-note"></div>
+</div>
+</section>
+
+<!-- 5 matrices -->
+<section id="matrix">
+<h2><span class="n">05</span>The same thing as matrices: shapes, cuts and collectives</h2>
+<p>This is the whole layer for <b>one new token</b>, on one surface. Each row is a chip and each column is a step. Every product is drawn with the input on the left, the weight above, and the output where they meet. The input's width and the weight's height are the same dimension, marked in orange: that is the one summed away. In column 3 the products form a chain: <code>q · Kᵀ</code> gives the scores, which then multiply <code>V</code>.</p>
+<p><code>x</code> is a single token, so it has one row: <code>1 × 512</code>. The KV cache in column 2 is different: it holds a row for <b>every earlier token</b> (0 to 11 here), and the new token, number 12, adds one more row at the bottom.</p>
+<p>The vertical links are the collectives, joining the chips that take part. Start with MHA and "TP 4 only", then switch DCP on and watch column 2 change from cut-by-column to cut-by-row.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Canvas</span><b>One layer, one new token, four chips</b></div>
+  <div class="gv-wrap" id="gv-wrap">
+    <div class="gv-bar"><span class="ctl">Attention type <div class="arch-tabs"></div></span><span class="ctl">Sharding <div id="gv-mode"></div></span></div>
+    <div class="gv-bar"><button class="btn" id="gv-prev">← Back</button><button class="btn primary" id="gv-next">Next block →</button><span class="step-n" id="gv-step"></span><button class="btn" id="gv-out" aria-label="Zoom out">−</button><button class="btn" id="gv-in" aria-label="Zoom in">+</button><button class="btn" id="gv-fit">Fit</button><button class="btn" id="gv-full">Full screen</button><span class="hint">Drag to pan · scroll to zoom · click for details</span></div>
+    <div class="legend" id="gv-legend"></div>
+    <div class="gv" id="gv"></div>
+    <div id="gv-warn"></div>
+    <div class="tbl-wrap"><table id="gv-tbl"></table></div>
+  </div>
+</div>
+<h3>Everything in one table: <span id="gv-sum-t"></span></h3>
+<p>This follows the tabs on the canvas. Shaded rows exist only because of DCP.</p>
+<div class="tbl-wrap"><table id="gv-sum"></table></div>
+</section>
+
+<!-- 6 -->
+<section id="merge">
+<h2><span class="n">06</span>Why the combined answer is still exact</h2>
+<p>Attention's answer is a weighted average of the stored values, where tokens that match the question well get more weight. A chip that only sees some of the tokens computes an average over just those. Simply averaging the four chips' averages would be wrong, because one chip might hold the single token that matters most.</p>
+<p>The fix is for each chip to report two things: its partial average, and <b>one extra number saying how much total "match" its tokens had</b> (technically the log-sum-exp of its scores). Chips whose tokens matched strongly get proportionally more say. Weighted that way, the result is the same as if one chip had seen everything.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Simulation</span><b>Four partial answers, recombined</b></div>
+  <div class="controls"><button class="btn primary" id="lse-roll">New random conversation</button></div>
+  <p class="chart-t">How much attention each cached token deserves</p><p class="chart-s">Bar colour = the chip that stores that token.</p>
+  <div id="lse-svg"></div>
+  <p class="chart-t" style="margin-top:10px">Each chip's say in the final answer = the share of attention on its tokens</p>
+  <div class="bars" id="lse-bars"></div>
+  <div class="stats" id="lse-stats"></div>
+</div>
+</section>
+
+<!-- 7 -->
+<section id="perf">
+<h2><span class="n">07</span>Performance implications</h2>
+<p>These effects apply when the cache was being copied (GQA, MQA, MLA). For MHA, the first three rows do not happen and only the costs remain.</p>
+<div class="tbl-wrap"><table>
+  <tr><th>What</th><th>Effect of DCP</th><th>Why</th></tr>
+  <tr><td>KV memory per chip</td><td>Divided by the DCP size</td><td>Each chip stores 1 token in every <em>dcp</em></td></tr>
+  <tr><td>Conversations / context / prefix cache that fit</td><td>Up to <em>dcp</em> times more</td><td>Same memory, no duplicates</td></tr>
+  <tr><td>Throughput per chip at the top end</td><td>Higher</td><td>You can run a bigger decode batch before hitting the memory wall</td></tr>
+  <tr><td>Time per token at a given batch</td><td>Slightly worse</td><td>Every attention layer adds a combine step between chips, and possibly a "send the questions round" step</td></tr>
+  <tr><td>Tokens each chip scans per step</td><td>Divided by the DCP size</td><td>It only scans the tokens it stores</td></tr>
+  <tr><td>Heads each chip computes per step</td><td>Multiplied by the DCP size</td><td>It answers for the whole group's heads, not just its own</td></tr>
+  <tr><td>Prefill / TTFT</td><td>Not its target</td><td>DCP is about the cache during decode (cache writes are sharded too)</td></tr>
+  <tr><td>Short contexts with spare memory</td><td>Net loss</td><td>You pay the per-step traffic and gain nothing</td></tr>
+</table></div>
+<p>Fewer tokens and more heads cancel out: the amount of maths stays the same. What falls is how much cache a chip reads from memory. What rises is communication. So expect DCP to cost a little at low load and pay off at high load.</p>
+<p>The projection below shows that trade. Moving left along a curve means a bigger decode batch, which raises throughput per chip and slows each user down. Each curve ends where KV memory is full.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Projection</span><b>Throughput per chip against speed per user</b></div>
+  <p class="fig-sub">Model: step time = fixed cost + per-conversation cost × batch, times (1 + DCP overhead). The step-time constants are made up for illustration, not measured.</p>
+  <div class="controls"><span class="ctl">Attention type <div class="arch-tabs"></div></span>
+    <label class="ctl">Context per conversation <select id="pf-l"><option value="16384">16K</option><option value="32768">32K</option><option value="65536" selected>64K</option><option value="131072">128K</option></select></label>
+    <label class="ctl">KV budget per chip <input type="range" id="pf-g" min="10" max="120" value="40"><output id="pf-g-o"></output></label>
+    <label class="ctl">DCP step overhead <input type="range" id="pf-o" min="0" max="30" value="8"><output id="pf-o-o"></output></label>
+  </div>
+  <div class="stats" id="pf-stats"></div>
+  <div class="chart" id="pf-c"></div>
+  <div class="note" id="pf-note"></div>
+</div>
+</section>
+
+<!-- 8 -->
+<section id="tp">
+<h2><span class="n">08</span>How it couples with tensor parallel</h2>
+<p>DCP is not a separate set of chips. It is a way of grouping the TP chips you already have.</p>
+<ul>
+  <li><b>TP decides who owns which query heads</b> and which slice of every weight matrix. DCP changes none of that.</li>
+  <li><b>DCP decides who stores which tokens</b>, inside each group of chips that would otherwise hold the same copy.</li>
+  <li><b>The natural DCP size is the number of copies</b>: TP chips ÷ KV heads. Here that is 2 for GQA and 4 for MQA. For MHA there is only one copy, so there is nothing to remove.</li>
+</ul>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Interactive</span><b>Four TP chips, and whether vLLM would accept the setting</b></div>
+  <div class="controls"><span class="ctl">Attention type <div class="arch-tabs"></div></span><span class="ctl">DCP size <div id="rm-d"></div></span></div>
+  <div class="rcards" id="rm-cards"></div>
+  <div class="stats" id="rm-stats"></div>
+  <div class="msgs" id="rm-msg"></div>
+</div>
+</section>
+
+<!-- 9 -->
+<section id="tep">
+<h2><span class="n">09</span>How it couples with TEP</h2>
+<p>TEP means the two halves of a layer are split differently across the same chips:</p>
+<ul>
+  <li><b>Attention is tensor parallel.</b> Every chip has a slice of the attention weights and 2 of the 8 heads.</li>
+  <li><b>The MoE is expert parallel.</b> Say the layer has 8 experts: each chip holds 2 whole ones. Each token is sent through 2 experts. After attention every chip already has the token's hidden state, so each chip runs whichever chosen experts it owns, and an all-reduce adds the partial results.</li>
+</ul>
+<p>DCP lives entirely inside the attention half. By the time attention hands over to the MoE, the result is the same numbers in the same place as without DCP. The two halves only share the network links and the time budget of each step.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Animation</span><b>One layer of one decode step, across 4 chips</b></div>
+  <div class="controls"><span class="ctl">Attention type <div class="arch-tabs"></div></span><span class="ctl">DCP <div id="tl-d"></div></span><button class="btn primary" id="tl-play">▶ Play</button><span class="step-n" id="tl-n"></span></div>
+  <div class="legend"><span><i style="background:var(--neutral-s)"></i>each chip works alone</span><span><i style="background:var(--accent)"></i>traffic added by DCP, inside a group</span><span><i style="background:var(--ink)"></i>traffic there anyway, all 4 chips</span></div>
+  <div id="tl-svg"></div>
+  <div class="note" id="tl-note"></div>
+</div>
+<div class="callout infer"><b>Assumption</b><p>This shows experts combined with an all-reduce, which works when every chip already holds every token's hidden state. Set-ups that also use data parallel send tokens to the experts with an all-to-all instead. Either way DCP is not involved.</p></div>
+</section>
+
+<!-- 10 -->
+<section id="recap">
+<h2><span class="n">10</span>Recap</h2>
+<div class="tbl-wrap"><table>
+  <tr><th>Attention type</th><th>KV heads</th><th>TP 4 on its own</th><th>DCP</th></tr>
+  <tr><td>MHA (baseline)</td><td>8</td><td>Cache split cleanly, 2 heads per chip</td><td>Not needed</td></tr>
+  <tr><td>GQA</td><td>2</td><td>2 copies of everything</td><td>DCP 2: two pairs of chips</td></tr>
+  <tr><td>MQA</td><td>1</td><td>4 copies of everything</td><td>DCP 4: one group of four</td></tr>
+  <tr><td>MLA</td><td>One shared latent</td><td>4 copies of everything</td><td>DCP 4: one group of four</td></tr>
+</table></div>
+<div class="tbl-wrap"><table>
+  <tr><th>Question</th><th>Answer</th></tr>
+  <tr><td>What problem?</td><td>TP splits the cache by head. With fewer KV heads than chips, it copies the cache instead.</td></tr>
+  <tr><td>Without it?</td><td>Same answers, but KV memory fills sooner: fewer conversations, more evictions, shorter maximum context.</td></tr>
+  <tr><td>Performance?</td><td>More capacity per chip, at a small cost in every attention layer. Not worth it when memory is not the limit.</td></tr>
+  <tr><td>With TP?</td><td>Groups the TP chips, adds none, and leaves weights and head ownership alone.</td></tr>
+  <tr><td>With TEP?</td><td>Independent. Only the attention half changes.</td></tr>
+</table></div>
+<p><b>Sources.</b> How DCP works (tokens dealt out in turn, queries gathered, partial answers merged with a log-sum-exp): AMD's <a href="https://rocm.docs.amd.com/projects/atom/en/latest/context_parallel_guide.html">ATOM context parallel guide</a>. Which settings are allowed for which attention type: the checks in vLLM's <a href="https://github.com/vllm-project/vllm/blob/main/vllm/config/model.py">model config</a>. The comparison with sequence parallel and prefill context parallel is on the <a href="../context-parallel/">context parallel page</a>.</p>
+<p><b>Not measured.</b> The memory figures are arithmetic on the small example layer. The throughput curves use made-up step times.</p>
+<footer>Part of the <a href="../">LLM architecture diagrams</a> collection.</footer>
+</section>
+</main>
+</div>
+<script src="app.js?v=5"></script>
+<script src="canvas.js?v=10"></script>
+</body>
+</html>
