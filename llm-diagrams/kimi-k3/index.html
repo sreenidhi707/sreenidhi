@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kimi K3 Inference Explorer</title>
+<meta name="description" content="Interactive, animated block diagrams of Kimi K3 (2.8T MoE) inference: Kimi Delta Attention, gated MLA without positional encoding, Attention Residuals, a latent MoE with MXFP4 experts, every tensor and weight shape, FLOPs and cache memory.">
+<meta property="og:title" content="Kimi K3 Inference Explorer">
+<meta property="og:description" content="Kimi Delta Attention, NoPE gated MLA, Attention Residuals and an 896-expert latent MoE, every GEMM and tensor shape of Kimi K3, animated.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='3' width='26' height='7' rx='2' fill='%23c97f14'/%3E%3Crect x='3' y='13' width='8' height='7' rx='2' fill='%235b9b52'/%3E%3Crect x='12' y='13' width='8' height='7' rx='2' fill='%235b9b52'/%3E%3Crect x='21' y='13' width='8' height='7' rx='2' fill='%235a82c4'/%3E%3Crect x='3' y='23' width='26' height='6' rx='2' fill='%235b4fb0'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css?v=2">
+<script>
+  try { var t = localStorage.getItem('kk3-theme'); if (t) document.documentElement.setAttribute('data-theme', t); } catch (e) {}
+</script>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <a class="home" href="../" title="All models" aria-label="All models">←</a>
+    <div class="brand"><b>Kimi K3</b><span>inference, block by block</span></div>
+    <nav class="tabs" id="tabs" role="tablist" aria-label="Views">
+      <button data-tab="overview" role="tab">Model</button>
+      <button data-tab="kda" role="tab">KDA layer</button>
+      <button data-tab="mla" role="tab">Gated MLA layer</button>
+      <button data-tab="router" role="tab">Router lab</button>
+      <button data-tab="kdalab" role="tab">KDA lab</button>
+      <button data-tab="attnres" role="tab">AttnRes lab</button>
+      <button data-tab="memory" role="tab">Compute &amp; memory</button>
+      <button data-tab="params" role="tab">Parameters</button>
+      <button data-tab="guide" role="tab">Guide</button>
+    </nav>
+    <button class="icon-btn" id="theme" title="Toggle light / dark" aria-label="Toggle light or dark theme">◐</button>
+  </header>
+
+  <div class="toolbar" id="toolbar">
+    <div class="ctl"><span class="tlab">Phase</span>
+      <div class="seg" id="mode"><button data-v="decode">Decode</button><button data-v="prefill">Prefill</button></div></div>
+    <div class="ctl"><label for="inB">Batch B</label><input id="inB" type="number" min="1" max="4096" step="1" value="1"></div>
+    <div class="ctl"><label for="inL" id="lblL">Context L</label>
+      <input id="rngL" type="range" min="0" max="1000" step="1" aria-label="Context length slider">
+      <input id="inL" type="number" min="1" max="1048576" step="1" value="4096"></div>
+    <div class="ctl"><span class="derived" id="derived"></span></div>
+    <div class="ctl diag-only"><span class="tlab">Shapes</span>
+      <div class="seg" id="shapes"><button data-v="sym">Symbols</button><button data-v="num">Numbers</button></div></div>
+    <div class="ctl diag-only"><label class="chk"><input type="checkbox" id="flow" checked> animate data flow</label></div>
+    <div class="tb-right diag-only"><button class="btn primary" id="play">▶ Walk through</button></div>
+  </div>
+
+  <main>
+    <section class="view diagram" id="view-diagram">
+      <div class="viewport" id="viewport" tabindex="-1">
+        <div class="stage" id="stage"></div>
+        <details class="legend" id="legend" open>
+          <summary>Legend</summary>
+          <div class="lg">
+            <div class="row"><span class="sw cat-gemm"></span>bf16 weight GEMM</div>
+            <div class="row"><span class="sw cat-q4"></span>expert GEMM, MXFP4 weights</div>
+            <div class="row"><span class="sw cat-g16"></span>small weight op (conv, absorbed head matmul)</div>
+            <div class="row"><span class="sw cat-mm"></span>activation × activation (attention, delta rule)</div>
+            <div class="row"><span class="sw cat-op"></span>norm, gate, reshape, elementwise</div>
+            <div class="row"><span class="sw cat-mem"></span>cache / recurrent state</div>
+            <div class="row"><span class="sw cat-route"></span>routing, attention over depth (AttnRes)</div>
+            <div class="row"><span class="sw cat-comm"></span>dispatch / combine</div>
+            <div class="hint">B batch · S tokens this step · L context · T = B·S · n finished depth blocks. Weights are [in × out]: y = x · W. Drag to pan, wheel to scroll, Ctrl + wheel or pinch to zoom. Click a block for details.</div>
+          </div>
+        </details>
+        <div class="zoombar">
+          <button id="zin" title="Zoom in" aria-label="Zoom in">+</button>
+          <button id="zout" title="Zoom out" aria-label="Zoom out">−</button>
+          <button id="zfit" title="Fit width" aria-label="Fit to width">⤢</button>
+        </div>
+        <div class="walk" id="walk" role="region" aria-label="Walkthrough">
+          <div class="walk-top">
+            <button class="btn small" id="wprev" title="Previous step (←)">◀</button>
+            <button class="btn small" id="wplay" title="Play / pause (space)">❚❚</button>
+            <button class="btn small" id="wnext" title="Next step (→)">▶</button>
+            <span class="num" id="wnum"></span>
+            <span class="ttl" id="wttl"></span>
+            <select id="wspeed" title="Speed" aria-label="Speed">
+              <option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
+            </select>
+            <label class="chk" title="Keep the current step in view"><input type="checkbox" id="wfollow" checked> follow</label>
+            <button class="btn small" id="wclose" title="Close (Esc)">✕</button>
+          </div>
+          <div class="walk-text" id="wtext"></div>
+          <div class="walk-meta" id="wmeta"></div>
+          <div class="walk-prog"><i id="wprog"></i></div>
+        </div>
+      </div>
+      <aside class="panel" id="panel" aria-live="polite"></aside>
+    </section>
+
+    <section class="view lab-view" id="view-router" hidden></section>
+    <section class="view lab-view" id="view-kdalab" hidden></section>
+    <section class="view lab-view" id="view-attnres" hidden></section>
+    <section class="view lab-view" id="view-memory" hidden></section>
+    <section class="view lab-view" id="view-params" hidden></section>
+
+    <section class="view lab-view guide" id="view-guide" hidden>
+      <div class="lab">
+        <h1>How to read these diagrams</h1>
+        <p class="lede">This explorer redraws the inference forward pass of Kimi K3 block by block. Every weight matrix, matrix multiplication, recurrent-state update, attention step, routing decision and depth-mixing step is a box; every arrow carries the shape of the tensor that flows along it.</p>
+
+        <div class="card">
+          <h2>The model in one paragraph</h2>
+          <p>Kimi K3 is Moonshot AI’s open-weight flagship: 93 layers of width 7168, 2.78 trillion parameters stored and 104.2 billion used per token, native vision and a context of 1,048,576 tokens. Three ideas set it apart. Its token mixer is a <b>hybrid</b>: 69 layers of <b>Kimi Delta Attention</b> (KDA), a linear attention whose 96 heads each keep a 128 × 128 memory that fades channel by channel, and 24 layers of <b>gated Multi-head Latent Attention</b> with a KV cache, in a repeating pattern of three KDA layers and one MLA layer. There is <b>no positional encoding</b> anywhere. Its residual stream is replaced by <b>Attention Residuals</b>: before each sublayer a learned query attends over the embedding and over 12-layer block sums, so every sublayer chooses how much of each earlier depth it reads. And its FFN is a <b>latent MoE</b>: a sigmoid router picks 16 of 896 experts, which run in a 3,584-wide latent with MXFP4 weights, next to two always-on shared experts.</p>
+        </div>
+
+        <div class="card">
+          <h2>Tabs</h2>
+          <ul>
+            <li><b>Model</b>: embedding, the optional vision encoder, the 23 repeating groups of three KDA layers and one MLA layer, the extra MLA layer 92, the output AttnRes, the LM head and the decode loop, with the cache and the full layer schedule.</li>
+            <li><b>KDA layer</b> and <b>Gated MLA layer</b>: one layer each, with the Attention Residuals skeleton on top and the latent MoE below.</li>
+            <li><b>Router lab</b>: watch the router choose 16 of 896 experts for one token, see how the frozen bias balances expert load, and why the latent halves dispatch traffic.</li>
+            <li><b>KDA lab</b>: a small delta-rule memory you can step through, channel-wise against scalar decay, K3’s bounded decay gate, and state size against context length.</li>
+            <li><b>AttnRes lab</b>: how attention over depth replaces the residual stream, which sources each sublayer sees, and what it costs.</li>
+            <li><b>Compute &amp; memory</b>: cache size, FLOPs per token, weight bytes per decode step and a per-operation cost table for the current settings.</li>
+            <li><b>Parameters</b>: where the 2.78T parameters (and 1.56 TB) live and which 104.2B a token uses.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2>Notation</h2>
+          <ul>
+            <li><b>B</b> batch size (sequences processed together).</li>
+            <li><b>S</b> tokens processed in this forward step. Prefill: S is the prompt length. Decode: S = 1.</li>
+            <li><b>L</b> context length: tokens already cached plus S. In prefill L = S, in decode L = past tokens + 1.</li>
+            <li><b>T</b> = B·S, the number of rows in every token-wise GEMM. <b>n<sub>i</sub></b> = tokens routed to expert i (16T / 896 on average).</li>
+            <li><b>n</b> = finished AttnRes depth blocks seen by a layer (1 to 8); an AttnRes call mixes n + 1 sources.</li>
+            <li>Weights are written <b>[in × out]</b> and applied as a plain GEMM, y = x · W. The checkpoint stores the transpose, [out, in]; the side panel shows that stored shape next to each tensor name.</li>
+            <li>Names in the side panel are the classes of the reference code (<code>modeling_kimi_linear.py</code>) and the tensor names in the checkpoint, where <code>{i}</code> is the layer index (0-based) and <code>{j}</code> the expert.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2>Colours</h2>
+          <div class="legend-grid">
+            <div class="row"><span class="sw cat-gemm"></span>bf16 weight GEMM</div>
+            <div class="row"><span class="sw cat-q4"></span>expert GEMM with MXFP4 weights (double border)</div>
+            <div class="row"><span class="sw cat-g16"></span>small weight op (dashed)</div>
+            <div class="row"><span class="sw cat-mm"></span>activation × activation matmul</div>
+            <div class="row"><span class="sw cat-op"></span>norm, gate, reshape, elementwise</div>
+            <div class="row"><span class="sw cat-mem"></span>cache or recurrent state (persistent)</div>
+            <div class="row"><span class="sw cat-route"></span>routing and Attention Residuals</div>
+            <div class="row"><span class="sw cat-comm"></span>token dispatch / combine (all-to-all)</div>
+            <div class="row"><span class="sw cat-stack"></span>a stack of layers</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Precision in the checkpoint</h2>
+          <p>Only the routed experts are quantized: their three projections are stored in <b>MXFP4</b> (OCP microscaling: 4-bit E2M1 values packed two per byte in <code>weight_packed</code>, plus one 8-bit power-of-two scale per 32 values in <code>weight_scale</code>, 4.25 bits per weight). The model was trained quantization-aware in this format from SFT onwards, with the experts’ input activations in MXFP8; the checkpoint itself does not encode activation precision, so each engine chooses. Everything else is bf16: the KDA and MLA projections, the shared experts, the latent projections, the router, the embedding and the LM head. The KDA convolutions, A_log, dt_bias, o_norm and the router bias are fp32. The checkpoint is 1.56 TB in 96 shards; NVIDIA also publishes an NVFP4 variant with FP8 attention projections.</p>
+        </div>
+
+        <div class="card">
+          <h2>Costs and the roofline</h2>
+          <p>The side panel reports FLOPs (one multiply-add = 2 FLOPs), weight bytes read and activation bytes moved for one layer at the toolbar settings. Attention costs count only the causal triangle. The KDA core is counted in its recurrent form (7 · 96 · 128² ≈ 11 MFLOP per token per layer); the chunked prefill kernel does a little more arithmetic. AttnRes costs use the model-wide average of 5.37 sources per call. The roofline bar compares arithmetic intensity with the ridge point of one B300 (2.25 PFLOPS dense bf16, 4.5 PFLOPS FP8, 8 TB/s HBM, 288 GB), the GPU of vLLM’s default 8 × B300 recipe; expert GEMMs are measured against the FP8 peak. These are idealized single-device numbers; Moonshot recommends supernodes of 64 or more accelerators.</p>
+        </div>
+
+        <div class="card">
+          <h2>Keyboard</h2>
+          <p><span class="kbd">←</span> <span class="kbd">→</span> previous / next walkthrough step · <span class="kbd">Space</span> play or pause · <span class="kbd">Esc</span> close the walkthrough · <span class="kbd">F</span> fit to width · <span class="kbd">+</span> <span class="kbd">−</span> zoom · <span class="kbd">1</span>–<span class="kbd">9</span> switch tabs.</p>
+          <p class="muted small">The address bar keeps the current tab, block and settings, so a copied link opens the same view.</p>
+        </div>
+
+        <div class="card">
+          <h2>Sources</h2>
+          <ul>
+            <li><a href="https://huggingface.co/moonshotai/Kimi-K3" target="_blank" rel="noopener">moonshotai/Kimi-K3</a> on Hugging Face: <a href="https://huggingface.co/moonshotai/Kimi-K3/blob/main/config.json" target="_blank" rel="noopener">config.json</a>, <code>configuration_kimi_k3.py</code>, <code>modeling_kimi_linear.py</code> (the forward pass whose names appear in the panel), <code>modeling_kimi_k3.py</code> (vision), the model card, and the tensor shapes in the headers of all 96 safetensors shards.</li>
+            <li>Moonshot AI, <a href="https://github.com/MoonshotAI/Kimi-K3" target="_blank" rel="noopener">Kimi K3 technical report</a> and <a href="https://www.kimi.com/blog/kimi-k3" target="_blank" rel="noopener">blog post</a>.</li>
+            <li><a href="https://arxiv.org/abs/2603.15031" target="_blank" rel="noopener">Attention Residuals</a> (arXiv 2603.15031) and <a href="https://arxiv.org/abs/2510.26692" target="_blank" rel="noopener">Kimi Linear</a> (arXiv 2510.26692), which introduced KDA.</li>
+            <li><a href="https://github.com/fla-org/flash-linear-attention/tree/main/fla/ops/kda" target="_blank" rel="noopener">flash-linear-attention KDA kernels</a> (chunk_kda, fused_recurrent_kda, the gate functions).</li>
+            <li>Serving recipes: <a href="https://recipes.vllm.ai/moonshotai/Kimi-K3" target="_blank" rel="noopener">vLLM</a>, <a href="https://docs.sglang.io/cookbook/autoregressive/Moonshotai/Kimi-K3" target="_blank" rel="noopener">SGLang</a>, and <a href="https://huggingface.co/nvidia/Kimi-K3-NVFP4" target="_blank" rel="noopener">nvidia/Kimi-K3-NVFP4</a>.</li>
+          </ul>
+          <p class="muted small">Known simplifications and caveats: costs ignore parallelism and communication time; expert weight traffic assumes uniform routing; the labs use simulated scores, not the real checkpoint. Parameter counts (2,779,931,837,184 with vision; 104,189,614,848 used per token without the input embedding and vision, as the report counts) are computed from the checkpoint shapes and match the report. The report mentions one pre-trained MTP layer (used as an EAGLE-3 draft), but the released config has none and the checkpoint holds no MTP weights, so it is not drawn. The checkpoint stores A_log as [128] (96 values plus 32 zeros) while the reference code expects [96]. The repository now points to a newer Kimi-K3.1-Pro, which this page does not cover.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="tt" id="tt"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script src="model.js?v=2"></script>
+<script src="graph.js?v=2"></script>
+<script src="labs.js?v=2"></script>
+<script src="app.js?v=2"></script>
+</body>
+</html>

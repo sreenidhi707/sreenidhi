@@ -72,11 +72,18 @@
       <div class="tags"><span class="tag">PCP</span><span class="tag">DCP</span><span class="tag">Ulysses SP</span><span class="tag">LSE merge</span></div>
       <div class="go">Open the explainer →</div>
     </a>
-    <div class="card soon">
+    <a class="card" href="kimi-k2/">
       <h2>Kimi K2</h2>
-      <p>Coming next: a DeepSeek-V3-style MoE with 384 experts and 64 attention heads.</p>
-      <div class="tags"><span class="tag">MLA</span><span class="tag">MoE 384 × top-8</span></div>
-    </div>
+      <p>1T-parameter MoE on the DeepSeek-V3 skeleton, with half the attention heads, 384 experts, one dense layer and no group-limited routing; plus what changes in the INT4 Thinking checkpoint.</p>
+      <div class="tags"><span class="tag">MLA · 64 heads</span><span class="tag">MoE 384 × top-8</span><span class="tag">FP8 / INT4</span></div>
+      <div class="go">Open the explorer →</div>
+    </a>
+    <a class="card" href="kimi-k3/">
+      <h2>Kimi K3</h2>
+      <p>2.8T-parameter hybrid: 69 Kimi Delta Attention layers with a fixed-size memory, 24 gated latent-attention layers without positional encoding, Attention Residuals instead of a residual stream, and 896 MXFP4 experts in a latent space.</p>
+      <div class="tags"><span class="tag">KDA</span><span class="tag">NoPE MLA</span><span class="tag">AttnRes</span><span class="tag">MoE 896 × top-16</span><span class="tag">MXFP4</span></div>
+      <div class="go">Open the explorer →</div>
+    </a>
   </div>
   <footer>Built with D3.js. Figures come from the public model configs, reference code and technical reports linked inside each explorer.</footer>
 </main>

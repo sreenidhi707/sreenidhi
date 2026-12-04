@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kimi K2 Inference Explorer</title>
+<meta name="description" content="Interactive, animated block diagrams of Kimi K2 (1T-parameter MoE) inference: every GEMM, Multi-head Latent Attention with 64 heads, routing over 384 experts, tensor and weight shapes, FLOPs, KV-cache memory, and how K2 differs from DeepSeek-V3.">
+<meta property="og:title" content="Kimi K2 Inference Explorer">
+<meta property="og:description" content="Every GEMM, MLA attention, 384-expert MoE routing, tensor shapes, FLOPs and KV-cache memory of Kimi K2, animated, with a K2 vs DeepSeek-V3 design lab.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='3' width='11' height='8' rx='2' fill='%235a82c4'/%3E%3Crect x='18' y='3' width='11' height='8' rx='2' fill='%23c97f14'/%3E%3Crect x='3' y='21' width='26' height='8' rx='2' fill='%235b9b52'/%3E%3Cpath d='M8.5 11v10M23.5 11v10' stroke='%23888' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css?v=1">
+<script>
+  try { var t = localStorage.getItem('kk2-theme'); if (t) document.documentElement.setAttribute('data-theme', t); } catch (e) {}
+</script>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <a class="home" href="../" title="All models" aria-label="All models">←</a>
+    <div class="brand"><b>Kimi K2</b><span>inference, block by block</span></div>
+    <nav class="tabs" id="tabs" role="tablist" aria-label="Views">
+      <button data-tab="overview" role="tab">Model</button>
+      <button data-tab="dense" role="tab">Dense layer</button>
+      <button data-tab="moe" role="tab">MoE layer</button>
+      <button data-tab="router" role="tab">Router lab</button>
+      <button data-tab="design" role="tab">K2 vs V3</button>
+      <button data-tab="attention" role="tab">Attention lab</button>
+      <button data-tab="memory" role="tab">Compute &amp; memory</button>
+      <button data-tab="params" role="tab">Parameters</button>
+      <button data-tab="guide" role="tab">Guide</button>
+    </nav>
+    <button class="icon-btn" id="theme" title="Toggle light / dark" aria-label="Toggle light or dark theme">◐</button>
+  </header>
+
+  <div class="toolbar" id="toolbar">
+    <div class="ctl"><span class="tlab">Phase</span>
+      <div class="seg" id="mode"><button data-v="decode">Decode</button><button data-v="prefill">Prefill</button></div></div>
+    <div class="ctl"><label for="inB">Batch B</label><input id="inB" type="number" min="1" max="4096" step="1" value="1"></div>
+    <div class="ctl"><label for="inL" id="lblL">Context L</label>
+      <input id="rngL" type="range" min="0" max="1000" step="1" aria-label="Context length slider">
+      <input id="inL" type="number" min="1" max="262144" step="1" value="4096"></div>
+    <div class="ctl"><span class="derived" id="derived"></span></div>
+    <div class="ctl diag-only"><span class="tlab">Attention kernel</span>
+      <div class="seg" id="variant"><button data-v="absorbed">Absorbed</button><button data-v="materialised">Materialised</button></div></div>
+    <div class="ctl diag-only"><span class="tlab">Shapes</span>
+      <div class="seg" id="shapes"><button data-v="sym">Symbols</button><button data-v="num">Numbers</button></div></div>
+    <div class="ctl diag-only"><label class="chk"><input type="checkbox" id="flow" checked> animate data flow</label></div>
+    <div class="tb-right diag-only"><button class="btn primary" id="play">▶ Walk through</button></div>
+  </div>
+
+  <main>
+    <section class="view diagram" id="view-diagram">
+      <div class="viewport" id="viewport" tabindex="-1">
+        <div class="stage" id="stage"></div>
+        <details class="legend" id="legend" open>
+          <summary>Legend</summary>
+          <div class="lg">
+            <div class="row"><span class="sw cat-gemm"></span>FP8 weight GEMM</div>
+            <div class="row"><span class="sw cat-g16"></span>bf16 weight matmul</div>
+            <div class="row"><span class="sw cat-mm"></span>activation × activation (attention)</div>
+            <div class="row"><span class="sw cat-op"></span>norm, reshape, elementwise</div>
+            <div class="row"><span class="sw cat-mem"></span>KV cache</div>
+            <div class="row"><span class="sw cat-route"></span>routing</div>
+            <div class="row"><span class="sw cat-comm"></span>dispatch / combine</div>
+            <div class="row"><span class="sw cat-var"></span>K2 checkpoint (Model view)</div>
+            <div class="hint">B batch · S tokens this step · L context · T = B·S. Weights are [in × out]: y = x · W. Drag to pan, wheel to scroll, Ctrl + wheel or pinch to zoom. Click a block for details.</div>
+          </div>
+        </details>
+        <div class="zoombar">
+          <button id="zin" title="Zoom in" aria-label="Zoom in">+</button>
+          <button id="zout" title="Zoom out" aria-label="Zoom out">−</button>
+          <button id="zfit" title="Fit width" aria-label="Fit to width">⤢</button>
+        </div>
+        <div class="walk" id="walk" role="region" aria-label="Walkthrough">
+          <div class="walk-top">
+            <button class="btn small" id="wprev" title="Previous step (←)">◀</button>
+            <button class="btn small" id="wplay" title="Play / pause (space)">❚❚</button>
+            <button class="btn small" id="wnext" title="Next step (→)">▶</button>
+            <span class="num" id="wnum"></span>
+            <span class="ttl" id="wttl"></span>
+            <select id="wspeed" title="Speed" aria-label="Speed">
+              <option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
+            </select>
+            <label class="chk" title="Keep the current step in view"><input type="checkbox" id="wfollow" checked> follow</label>
+            <button class="btn small" id="wclose" title="Close (Esc)">✕</button>
+          </div>
+          <div class="walk-text" id="wtext"></div>
+          <div class="walk-meta" id="wmeta"></div>
+          <div class="walk-prog"><i id="wprog"></i></div>
+        </div>
+      </div>
+      <aside class="panel" id="panel" aria-live="polite"></aside>
+    </section>
+
+    <section class="view lab-view" id="view-router" hidden></section>
+    <section class="view lab-view" id="view-design" hidden></section>
+    <section class="view lab-view" id="view-attention" hidden></section>
+    <section class="view lab-view" id="view-memory" hidden></section>
+    <section class="view lab-view" id="view-params" hidden></section>
+
+    <section class="view lab-view guide" id="view-guide" hidden>
+      <div class="lab">
+        <h1>How to read these diagrams</h1>
+        <p class="lede">This explorer redraws the inference forward pass of Kimi K2 block by block. Every weight matrix, matrix multiplication, attention step, cache access and routing decision is a box; every arrow carries the shape of the tensor that flows along it.</p>
+
+        <div class="card">
+          <h2>The model in one paragraph</h2>
+          <p>Kimi K2 is Moonshot AI’s open-weight Mixture-of-Experts model, first released in July 2025: 61 layers of width 7168, about 1.03T parameters stored and 32.9B used per token. It is built on the DeepSeek-V3 architecture (the checkpoints even load as <code>DeepseekV3ForCausalLM</code>): <b>Multi-head Latent Attention</b> in every layer, a dense FFN in layer 0 and a <b>Mixture-of-Experts</b> FFN in layers 1–60. Moonshot changed the settings rather than the design: <b>64 attention heads</b> instead of 128, <b>384 routed experts</b> (8 active, sparsity 48) instead of 256, no expert groups, one dense layer instead of three, no Multi-Token Prediction module, a 163,840-token vocabulary and RoPE base 50,000. The diagrams show the <b>Kimi-K2-Instruct-0905</b> FP8 checkpoint (256K context). The original Kimi-K2-Instruct differs only in context (128K, YaRN factor 32), rms_norm_eps (1e-6) and hence softmax scale (0.130861 instead of 0.144680). <b>Kimi-K2-Thinking</b> keeps 0905’s config but stores the routed experts in INT4 and everything else in bf16. <b>Kimi-K2.5</b> and <b>K2.6</b> put a MoonViT-3D vision encoder in front of the same language model.</p>
+        </div>
+
+        <div class="card">
+          <h2>Tabs</h2>
+          <ul>
+            <li><b>Model</b>: embedding, the 1 dense and 60 MoE layers, the LM head, the decode loop, the KV cache, and a box listing the K2 checkpoints (Instruct, 0905, Thinking, K2.5 / K2.6) and what changes in each.</li>
+            <li><b>Dense layer</b> and <b>MoE layer</b>: one Transformer layer each, with Multi-head Latent Attention (MLA) on top and the FFN below.</li>
+            <li><b>Router lab</b>: watch the sigmoid router choose 8 of 384 experts for one token without expert groups, see the bias reorder the candidates, and see how it evens out expert load over a batch.</li>
+            <li><b>K2 vs V3</b>: the three design choices that set K2 apart. 64 versus 128 heads (FLOPs against context, the report’s +83%), sparsity 48 versus 32 (stored versus used parameters, the report’s FLOP savings, tokens per expert), and FP8 versus INT4 experts (bytes per decode step, how many H200s the weights need).</li>
+            <li><b>Attention lab</b>: what MLA caches, prefill versus decode, weight absorption versus materialised K/V, and the 32 RoPE frequencies that YaRN rescales, with presets for each K2 variant and DeepSeek-V3.</li>
+            <li><b>Compute &amp; memory</b>: KV-cache size, FLOPs per token, expert-weight traffic and a per-operation cost table for the current settings.</li>
+            <li><b>Parameters</b>: where the 1.03T parameters live and which 32.9B a token actually uses.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2>Notation</h2>
+          <ul>
+            <li><b>B</b> batch size (sequences processed together).</li>
+            <li><b>S</b> tokens processed in this forward step. Prefill: S is the prompt length. Decode: S = 1.</li>
+            <li><b>L</b> context length seen by attention: L = start_pos + S. In prefill L = S, in decode L = past tokens + 1.</li>
+            <li><b>T</b> = B·S, the number of rows in every token-wise GEMM. <b>n<sub>i</sub></b> = tokens routed to expert i (8T / 384 on average).</li>
+            <li><b>L<sub>max</sub></b> the allocated cache length (up to 262,144 for Instruct-0905).</li>
+            <li>Weights are written <b>[in × out]</b> and applied as a plain GEMM, y = x · W: T rows of activations times an [in × out] matrix give T rows of outputs. PyTorch and the checkpoint store the transpose, [out × in]; the side panel shows that stored shape next to each tensor name.</li>
+            <li>Names in the side panel: <b>HF</b> = the tensor names in the Kimi checkpoint and the classes in the <code>modeling_deepseek.py</code> Moonshot ships with it (they keep DeepSeek’s names, e.g. <code>DeepseekV3Attention</code>). <b>DeepSeek ref.</b> = the matching name in DeepSeek-V3’s <code>inference/model.py</code>, which implements the same architecture; Moonshot ships no separate reference implementation.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2>Colours</h2>
+          <div class="legend-grid">
+            <div class="row"><span class="sw cat-gemm"></span>FP8 weight GEMM (DeepGEMM)</div>
+            <div class="row"><span class="sw cat-g16"></span>bf16 weight matmul (dashed)</div>
+            <div class="row"><span class="sw cat-mm"></span>activation × activation matmul</div>
+            <div class="row"><span class="sw cat-op"></span>norm, reshape, elementwise</div>
+            <div class="row"><span class="sw cat-mem"></span>KV cache (persistent memory)</div>
+            <div class="row"><span class="sw cat-route"></span>routing logic</div>
+            <div class="row"><span class="sw cat-comm"></span>token dispatch / combine (all-to-all)</div>
+            <div class="row"><span class="sw cat-stack"></span>a stack of layers</div>
+            <div class="row"><span class="sw cat-var"></span>a K2 checkpoint (orange: the one drawn)</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Checkpoint formats: FP8 and INT4</h2>
+          <p><b>Kimi-K2-Instruct and Instruct-0905 (FP8, drawn here).</b> Every solid-blue GEMM stores its weight in FP8 (e4m3, largest value 448) with one fp32 scale per 128 × 128 block (<code>weight_scale_inv</code> [⌈out/128⌉, ⌈in/128⌉]; dequantize by multiplying). Activations are quantized dynamically at run time, the tensor cores accumulate in fp32 and the output is written in bf16. The embedding, LM head, norms and router weights stay in bf16 and the router bias in fp32; the absorbed MLA matrices are bf16 copies dequantized from FP8. The checkpoint is 1.03 TB in 62 files.</p>
+          <p><b>Kimi-K2-Thinking, K2.5 and K2.6 (INT4 routed experts).</b> Only the routed experts are quantized: 4-bit signed integers, symmetric, one bf16 scale per group of 32 input values, weight-only (W4A16, compressed-tensors “pack-quantized”, produced by quantization-aware training). Each matrix becomes <code>weight_packed</code> I32 [out, in/8], eight values per int32 stored as q + 8 with element i at bits 4·(i mod 8), and <code>weight_scale</code> BF16 [out, in/32], plus a small <code>weight_shape</code> tensor. Attention, the shared experts, the dense layer-0 FFN, the embedding and the LM head are bf16, not FP8. That is 4.5 bits per routed weight and 594 GB in total, small enough for one 8 × H200 node.</p>
+        </div>
+
+        <div class="card">
+          <h2>Costs and the roofline</h2>
+          <p>The side panel reports FLOPs (one multiply-add = 2 FLOPs), weight bytes read and activation bytes moved for one layer at the toolbar settings. Attention costs in prefill count only the unmasked causal triangle, as block-skipping kernels compute. The roofline bar compares arithmetic intensity (FLOPs per byte) with the ridge point of one H200 (1,979 TFLOPS dense FP8, 989 TFLOPS bf16, 4.8 TB/s HBM, 141 GB): left of the ridge an operation is limited by memory bandwidth, right of it by compute. Moonshot’s deployment guide lists 16 × H200 as the smallest unit for the FP8 checkpoints and 8 × H200 for K2-Thinking. These are idealized single-device numbers; real deployments split the model over many GPUs.</p>
+        </div>
+
+        <div class="card">
+          <h2>Keyboard</h2>
+          <p><span class="kbd">←</span> <span class="kbd">→</span> previous / next walkthrough step · <span class="kbd">Space</span> play or pause · <span class="kbd">Esc</span> close the walkthrough · <span class="kbd">F</span> fit to width · <span class="kbd">+</span> <span class="kbd">−</span> zoom · <span class="kbd">1</span>–<span class="kbd">9</span> switch tabs (in the order above, 5 = K2 vs V3).</p>
+          <p class="muted small">The address bar keeps the current tab, block and settings, so a copied link opens the same view.</p>
+        </div>
+
+        <div class="card">
+          <h2>Sources</h2>
+          <ul>
+            <li>Kimi Team, <a href="https://arxiv.org/abs/2507.20534" target="_blank" rel="noopener">Kimi K2: Open Agentic Intelligence</a> (arXiv 2507.20534v2): MuonClip and QK-Clip (§2.1), the head count and sparsity scaling (§2.3, Table 2, Fig. 6), training infrastructure and context extension (§2.4–2.5).</li>
+            <li>Hugging Face: <a href="https://huggingface.co/moonshotai/Kimi-K2-Instruct-0905" target="_blank" rel="noopener">Kimi-K2-Instruct-0905</a> (<a href="https://huggingface.co/moonshotai/Kimi-K2-Instruct-0905/blob/main/config.json" target="_blank" rel="noopener">config.json</a>, the weight index and the safetensors headers: every shape and dtype used here), <a href="https://huggingface.co/moonshotai/Kimi-K2-Instruct" target="_blank" rel="noopener">Kimi-K2-Instruct</a>, <a href="https://huggingface.co/moonshotai/Kimi-K2-Base" target="_blank" rel="noopener">Kimi-K2-Base</a>, <a href="https://huggingface.co/moonshotai/Kimi-K2-Thinking" target="_blank" rel="noopener">Kimi-K2-Thinking</a>, <a href="https://huggingface.co/moonshotai/Kimi-K2.5" target="_blank" rel="noopener">Kimi-K2.5</a> and <a href="https://huggingface.co/moonshotai/Kimi-K2.6" target="_blank" rel="noopener">Kimi-K2.6</a>.</li>
+            <li><a href="https://huggingface.co/moonshotai/Kimi-K2-Instruct-0905/blob/main/modeling_deepseek.py" target="_blank" rel="noopener">modeling_deepseek.py</a> in the Kimi repos (MoEGate, the YaRN rotary embedding, softmax_scale) and DeepSeek-V3’s <a href="https://github.com/deepseek-ai/DeepSeek-V3/blob/main/inference/model.py" target="_blank" rel="noopener">inference/model.py</a> for the reference names.</li>
+            <li>Deployment: <a href="https://huggingface.co/moonshotai/Kimi-K2-Instruct-0905/blob/main/docs/deploy_guidance.md" target="_blank" rel="noopener">deploy_guidance.md</a> (vLLM, SGLang, TensorRT-LLM, KTransformers) and the vLLM recipes for <a href="https://github.com/vllm-project/recipes/blob/main/moonshotai/Kimi-K2.md" target="_blank" rel="noopener">Kimi K2</a> and <a href="https://github.com/vllm-project/recipes/blob/main/moonshotai/Kimi-K2-Think.md" target="_blank" rel="noopener">K2-Thinking</a>; INT4 packing from <a href="https://github.com/vllm-project/compressed-tensors/tree/main/src/compressed_tensors/compressors/pack_quantized" target="_blank" rel="noopener">compressed-tensors</a>.</li>
+            <li>For comparison: DeepSeek-AI, <a href="https://arxiv.org/abs/2412.19437" target="_blank" rel="noopener">DeepSeek-V3 Technical Report</a> (arXiv 2412.19437) and its <a href="https://huggingface.co/deepseek-ai/DeepSeek-V3/blob/main/config.json" target="_blank" rel="noopener">config.json</a>. Kernels: <a href="https://github.com/deepseek-ai/FlashMLA" target="_blank" rel="noopener">FlashMLA</a>, <a href="https://github.com/deepseek-ai/DeepGEMM" target="_blank" rel="noopener">DeepGEMM</a>, <a href="https://github.com/deepseek-ai/DeepEP" target="_blank" rel="noopener">DeepEP</a>.</li>
+          </ul>
+          <p class="muted small">Known simplifications. <b>Parameter totals:</b> the shapes in the checkpoint add up to 1,026,408,232,448 parameters (1.026T), while the tech report says 1.04T; we do not know where the other 13.6B come from (an unreleased Multi-Token Prediction layer of DeepSeek’s design would be 17.2B and fit, but no source says so). Activated parameters come to 32.86B counting the embedding and the LM head (31.69B with the head only, 30.51B with neither); the report says 32.6B, which none of these conventions reproduces. <b>Costs</b> ignore tensor, expert and data parallelism and communication time; expert weight traffic assumes uniform routing; the Router lab and the expert pool use simulated scores, not the real checkpoint. The K2 vs V3 lab’s FLOP curves come from the cost model described above; the +83%, 0.5–1.2% and 1.69× / 1.39× / 1.15× figures are quoted from the report, which gives no formula for them. Explanations marked “inferred” are ours.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="tt" id="tt"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script src="model.js?v=1"></script>
+<script src="graph.js?v=1"></script>
+<script src="labs.js?v=1"></script>
+<script src="app.js?v=1"></script>
+</body>
+</html>
