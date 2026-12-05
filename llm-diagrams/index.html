@@ -78,6 +78,24 @@
       <div class="tags"><span class="tag">DCP</span><span class="tag">TEP</span><span class="tag">matrix shapes</span><span class="tag">collectives</span></div>
       <div class="go">Open the explainer →</div>
     </a>
+    <a class="card" href="tensor-parallel/">
+      <h2>Tensor parallel, drawn as matrices</h2>
+      <p>Sharding strategies, part 1. One MHA layer on 4 GPUs: column cut, row cut and the all-reduce for attention and the feed-forward block, a ring all-reduce animation, and why the cuts come in that order.</p>
+      <div class="tags"><span class="tag">TP</span><span class="tag">column / row cut</span><span class="tag">all-reduce</span><span class="tag">matrix shapes</span></div>
+      <div class="go">Open the explainer →</div>
+    </a>
+    <a class="card" href="expert-parallel/">
+      <h2>Expert parallel, drawn as matrices</h2>
+      <p>Sharding strategies, part 2. An MoE layer with 8 experts on 4 GPUs: the router as a matrix, all-to-all dispatch and combine with rows in flight, the send matrix, load imbalance with a capacity limit, and EP vs TP for experts.</p>
+      <div class="tags"><span class="tag">EP</span><span class="tag">all-to-all</span><span class="tag">top-2 routing</span><span class="tag">load balance</span></div>
+      <div class="go">Open the explainer →</div>
+    </a>
+    <a class="card" href="tensor-expert-parallel/">
+      <h2>TEP: tensor-parallel attention, expert-parallel MoE</h2>
+      <p>Sharding strategies, part 3. Attention cut by heads, experts dealt out whole, and why the MoE then needs no all-to-all: sparse partial sums and one all-reduce. Compared with DEP and plain TP.</p>
+      <div class="tags"><span class="tag">TEP</span><span class="tag">DEP</span><span class="tag">all-reduce</span><span class="tag">sparse partial sums</span></div>
+      <div class="go">Open the explainer →</div>
+    </a>
     <a class="card" href="kimi-k2/">
       <h2>Kimi K2</h2>
       <p>1T-parameter MoE on the DeepSeek-V3 skeleton, with half the attention heads, 384 experts, one dense layer and no group-limited routing; plus what changes in the INT4 Thinking checkpoint.</p>

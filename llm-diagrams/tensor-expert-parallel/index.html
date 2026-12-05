@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TEP: tensor-parallel attention, expert-parallel MoE</title>
+<meta name="description" content="TEP on 4 GPUs: attention is tensor parallel, the mixture-of-experts block is expert parallel. Because every GPU already holds every token, the MoE needs no all-to-all: each GPU picks its rows, runs whole experts, and one all-reduce adds the sparse partial sums. Compared with DEP and full TP.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../context-parallel/style.css?v=2">
+<link rel="stylesheet" href="../sharding-kit/sharding.css?v=1">
+</head>
+<body>
+<header class="top">
+  <a class="home" href="../" title="All diagrams">←</a>
+  <div class="brand"><b>TEP: tensor-parallel attention, expert-parallel MoE</b><span>Sharding strategies, part 3 · one MoE layer on 4 GPUs</span></div>
+  <button class="icon-btn" id="theme" title="Toggle light / dark" aria-label="Toggle theme">◐</button>
+</header>
+
+<div class="wrap">
+<nav class="toc" id="toc">
+  <a href="#layer">1 · The whole layer on 4 GPUs</a>
+  <a href="#sparse">2 · Why no all-to-all is needed</a>
+  <a href="#compare">3 · TEP, DEP or plain TP?</a>
+  <a href="#recap">4 · Recap</a>
+</nav>
+
+<main>
+<section class="hero">
+  <div class="kicker">Sharding explainer · TEP</div>
+  <h1>TEP: cut attention by heads, deal out whole experts, and add up once per block</h1>
+  <p class="lede">TEP (tensor + expert parallel) runs the two halves of a layer differently on the same GPUs. The dense attention block is tensor parallel, exactly as in <a href="../tensor-parallel/">part 1</a>. The mixture-of-experts block is expert parallel, as in <a href="../expert-parallel/">part 2</a>, but without its all-to-alls, because tensor-parallel attention leaves every token on every GPU.</p>
+  <div class="callout plain"><b>The example used throughout</b><p>One layer on <b>4 GPUs</b>: multi-head attention with hidden size 512 and 8 heads of 64 (2 heads per GPU), then an MoE with <b>8 experts</b> of <code>512 → 1024 → 512</code> and top-2 routing (2 whole experts per GPU). <code>T</code> tokens go through together; 8 are drawn. Same layer as parts 1 and 2.</p></div>
+  <div class="callout infer"><b>A note on the name</b><p>Here the "dense" attention block is <b>tensor</b> parallel, which is what TEP usually means. If you meant <b>data</b>-parallel attention (each GPU serves its own requests with a full copy of the attention weights) plus expert-parallel MoE, that is usually called <b>DEP</b>. Its MoE is the one on the <a href="../expert-parallel/">expert parallel page</a>, and section 3 below compares the two.</p></div>
+  <div class="qa"><b>TEP in five lines</b>
+    <ol>
+      <li><b>Attention, tensor parallel</b>: column cut, heads stay local, row cut, all-reduce. Afterwards every GPU holds all <code>T</code> tokens.</li>
+      <li><b>Router</b>: every GPU computes the same scores <code>S = x̂ · W_g</code> for all <code>T</code> tokens. No communication.</li>
+      <li><b>Experts</b>: each GPU <b>picks</b> the rows routed to its 2 experts from its own copy. Nothing is sent, unlike EP's dispatch.</li>
+      <li><b>Scatter-add</b>: each GPU writes <code>gate × expert output</code> into a <code>T × 512</code> buffer of zeros. It is a partial sum, like after a row cut.</li>
+      <li><b>All-reduce</b> of <code>T × 512</code>, the same collective attention uses. Two all-reduces per layer, no all-to-all.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- 1 -->
+<section id="layer">
+<h2><span class="n">01</span>The whole layer on 4 GPUs</h2>
+<p>The top band is part 1's attention block. Below it, the router runs on the token band, which every GPU holds. Then there is one row per GPU for its two experts and its partial sum. The dashed grey lines are rows being <em>picked</em> from local memory, not sent. The only communication is the two black all-reduce buses.</p>
+<p>Pick a GPU under <b>Show</b>: steps 6 and 7 then zoom into that GPU's row. The routing tabs change which tokens each expert gets.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Canvas</span><b>One layer: TP attention + EP MoE, T tokens, 4 GPUs</b></div>
+  <div class="gv-wrap" id="tc-wrap"></div>
+</div>
+<h3>Every step in one table: <span id="tc-sum-t"></span></h3>
+<div class="tbl-wrap"><table class="gv-sum" id="tc-sum"></table></div>
+<div class="callout infer"><b>Details that are easy to get wrong</b>
+  <p><b>The router is repeated.</b> All 4 GPUs compute the same <code>T × 8</code> scores. That is cheap, and it means every GPU agrees on the routing without talking.</p>
+  <p><b>The gate is applied before the sum.</b> Each GPU multiplies its expert outputs by their gates before writing them into its partial sum, so the all-reduce adds finished, weighted contributions.</p>
+  <p><b>A shared expert</b>, as some MoE models have, runs on every token. Under TEP it is usually cut like part 1's dense feed-forward block, and its partial sums can join the same all-reduce.</p>
+</div>
+</section>
+
+<!-- 2 -->
+<section id="sparse">
+<h2><span class="n">02</span>Why no all-to-all is needed</h2>
+<p>EP needs a dispatch because each GPU starts with different tokens. Under TEP every GPU already has all of them, so "sending a row to the expert" becomes "reading a row you already have". On the way back, each GPU's result is a <code>T × 512</code> matrix that is zero except in the rows of tokens that used one of its experts. Adding the four gives the MoE output, which is exactly what an all-reduce does.</p>
+<p>The price: an all-reduce moves every row, zeros included. Hover over a row to see which GPUs actually contribute to it.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Interactive</span><b>The MoE output as a sum of four sparse partial sums</b></div>
+  <div class="controls"><span class="ctl">Routing <span class="rt-tabs"></span></span><button class="btn rt-roll">Re-roll</button></div>
+  <div id="sp-svg"></div>
+  <div class="note" id="sp-note"></div>
+</div>
+</section>
+
+<!-- 3 -->
+<section id="compare">
+<h2><span class="n">03</span>TEP, DEP or plain TP?</h2>
+<p>Three ways to run this layer on 4 GPUs:</p>
+<ul>
+  <li><b>TP</b>: attention tensor parallel, and every expert cut into 4 too (part 1's recipe applied to each expert).</li>
+  <li><b>TEP</b>: attention tensor parallel, experts whole (this page).</li>
+  <li><b>DEP</b>: attention data parallel, each GPU with its own requests and a full copy of the attention weights; experts whole, reached by all-to-all (part 2).</li>
+</ul>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Calculated</span><b>One layer, per GPU</b></div>
+  <div class="controls"><label class="ctl">Tokens in the step, T (all GPUs together) <select id="cm-t"><option value="4">4</option><option value="256">256</option><option value="2048" selected>2,048</option><option value="16384">16,384</option></select></label></div>
+  <div class="tbl-wrap"><table id="cm-tbl"></table></div>
+  <p class="chart-t">Numbers each GPU sends per layer</p><p class="chart-s">Ring all-reduce for TP and TEP; both all-to-all directions for DEP, uniform routing.</p>
+  <div class="bars" id="cm-bars"></div>
+  <div class="note">TEP sends exactly what TP sends: the MoE all-reduce is the same size whether the experts are cut or whole. What TEP gains over TP is full-width expert products (and none of TP's 8 tiny ones per GPU); what it gives up is protection from uneven routing. DEP sends 4 times less here, because each token's row goes only where it is needed, but it stores 4 copies of the attention weights and its all-to-all is uneven and harder to run fast.</div>
+</div>
+<p>Which one wins depends on scale. On a handful of GPUs joined by fast links, the all-reduces are cheap and TEP keeps attention weights split and the code simple. Across many GPUs, each GPU's share of the work shrinks but its all-reduce traffic does not, while DEP's all-to-all traffic shrinks along with the work, so large deployments use DEP-like layouts. For example, DeepSeek-V3's report describes small tensor-parallel groups for attention (TP4) repeated data parallel, and expert parallelism across all the GPUs of a deployment unit for the MoE.</p>
+</section>
+
+<!-- 4 -->
+<section id="recap">
+<h2><span class="n">04</span>Recap</h2>
+<div class="tbl-wrap"><table>
+  <tr><th>Step</th><th>Cut</th><th>One GPU holds</th><th>Communication</th></tr>
+  <tr><td>Q, K, V</td><td>Columns, by head</td><td class="mono">W slices 512×128, 2 heads</td><td>None</td></tr>
+  <tr><td>Attention</td><td>Head axis</td><td class="mono">2 heads</td><td>None</td></tr>
+  <tr><td>W_O</td><td>Rows, by head</td><td class="mono">128×512, partial sum T×512</td><td><b>All-reduce</b> T × 512</td></tr>
+  <tr><td>Router</td><td>Nothing</td><td class="mono">all of W_g, all T tokens</td><td>None</td></tr>
+  <tr><td>Experts</td><td>Expert axis: 8 → 4 × 2</td><td class="mono">2 whole experts, rows picked locally</td><td>None</td></tr>
+  <tr><td>Scatter-add</td><td>Nothing</td><td class="mono">sparse partial sum T×512</td><td><b>All-reduce</b> T × 512</td></tr>
+</table></div>
+<p><b>Sources.</b> Tensor-parallel attention: Shoeybi et al., <a href="https://arxiv.org/abs/1909.08053">Megatron-LM</a> (2019). Expert parallelism: Lepikhin et al., <a href="https://arxiv.org/abs/2006.16668">GShard</a> (2020). Deployment example: <a href="https://arxiv.org/abs/2412.19437">DeepSeek-V3 technical report</a>, section 3.4. TEP also appears on the <a href="../decode-context-parallel/">decode context parallel</a> page, where DCP is added to its attention half.</p>
+<p><b>Not measured.</b> Router scores are random numbers from a fixed seed; everything else is arithmetic on the small example layer.</p>
+<footer>Part of the <a href="../">LLM architecture diagrams</a> collection. Part 1: <a href="../tensor-parallel/">tensor parallel</a>. Part 2: <a href="../expert-parallel/">expert parallel</a>.</footer>
+</section>
+</main>
+</div>
+<script src="../sharding-kit/mx.js?v=1"></script>
+<script src="../sharding-kit/blocks.js?v=1"></script>
+<script src="app.js?v=1"></script>
+</body>
+</html>

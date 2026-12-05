@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tensor parallel, drawn as matrices</title>
+<meta name="description" content="How tensor parallelism shards a transformer layer across 4 GPUs: column cut, row cut and the all-reduce, drawn as matrix products for multi-head attention and the feed-forward block.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../context-parallel/style.css?v=2">
+<link rel="stylesheet" href="../sharding-kit/sharding.css?v=1">
+</head>
+<body>
+<header class="top">
+  <a class="home" href="../" title="All diagrams">←</a>
+  <div class="brand"><b>Tensor parallel, drawn as matrices</b><span>Sharding strategies, part 1 · one MHA layer on 4 GPUs</span></div>
+  <button class="icon-btn" id="theme" title="Toggle light / dark" aria-label="Toggle theme">◐</button>
+</header>
+
+<div class="wrap">
+<nav class="toc" id="toc">
+  <a href="#cut">1 · Two ways to cut a weight</a>
+  <a href="#layer">2 · The whole layer on 4 GPUs</a>
+  <a href="#allreduce">3 · The all-reduce, in matrices</a>
+  <a href="#order">4 · Why column first, then row</a>
+  <a href="#cost">5 · What it costs per GPU</a>
+  <a href="#recap">6 · Recap</a>
+</nav>
+
+<main>
+<section class="hero">
+  <div class="kicker">Sharding explainer · tensor parallel</div>
+  <h1>Tensor parallel: cut the first weight by columns, the second by rows, add up once</h1>
+  <p class="lede">A transformer layer is a short chain of matrix products. Tensor parallel (TP) splits every weight matrix in that chain across GPUs, so each GPU stores and multiplies only a quarter of it. The trick is choosing <em>which way</em> to cut each matrix so the GPUs only have to talk once per block.</p>
+  <div class="callout plain"><b>The example used throughout</b><p>One transformer layer with <b>multi-head attention</b> (MHA) and a plain feed-forward block, on <b>4 GPUs</b>: hidden size <code>d = 512</code>, <code>8</code> heads of <code>64</code>, feed-forward width <code>f = 2048</code>. <code>T</code> tokens go through the layer together (prefill, or a batch); 8 are drawn. Weights are written <code>[in × out]</code> and applied as <code>y = x · W</code>.</p></div>
+  <div class="callout plain"><b>How to read every picture</b><p>Each product <code>Y = X · W</code> is drawn with the <b>input on the left</b>, the <b>weight on top</b> and the <b>output in the middle</b>, where they meet. Rows are tokens, so all of a token's numbers stay on one horizontal line through the whole layer. The <b style="color:var(--k)">purple</b> edges mark the dimension that is summed away: the input's width, which equals the weight's height. Colour says which GPU holds a piece; grey means every GPU holds the same copy.</p></div>
+  <div class="qa"><b>TP in four lines</b>
+    <ol>
+      <li>The first weight of a block (W_Q, W_K, W_V; W_up) is cut by <b>columns</b>. Each GPU gets whole output columns: 2 attention heads, or 512 of the 2048 hidden units. No communication.</li>
+      <li>Everything in between (attention per head, GELU) works on those columns as they are. No communication.</li>
+      <li>The second weight (W_O; W_down) is cut by <b>rows</b>, matching the columns the GPU already has. Each GPU produces a full-size output that is only a <b>partial sum</b>.</li>
+      <li>One <b>all-reduce</b> adds the 4 partial sums. That is 2 all-reduces of <code>T × 512</code> per layer.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- 1 -->
+<section id="cut">
+<h2><span class="n">01</span>Two ways to cut one weight matrix</h2>
+<p>Take one product, <code>y = x · W</code> with <code>x</code> of shape <code>T × 512</code> and <code>W</code> of shape <code>512 × 512</code>. Each output number <code>y[i, j]</code> is row <code>i</code> of <code>x</code> times column <code>j</code> of <code>W</code>: 512 products added up. There are two natural ways to deal <code>W</code> out to 4 GPUs.</p>
+<ul>
+  <li><b>Column cut.</b> GPU <em>g</em> gets 128 whole columns of <code>W</code>. It needs all of <code>x</code>, and it produces 128 whole columns of <code>y</code>. Every number it makes is finished.</li>
+  <li><b>Row cut.</b> GPU <em>g</em> gets 128 rows of <code>W</code>. It needs only the matching 128 columns of <code>x</code>, and it produces a full <code>T × 512</code> output, but each number is only a quarter of its sum. The four outputs must be added.</li>
+</ul>
+<p>Hover over (or tap) any block of the output to see the 512 products behind it and which GPU computes them.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Interactive</span><b>One product, cut three ways</b></div>
+  <div class="controls"><span class="ctl">Cut <div id="pr-mode"></div></span></div>
+  <div id="pr-svg"></div>
+  <div class="note pr-read" id="pr-note"></div>
+</div>
+<p>The row cut needed a communication step and the column cut did not. So why use row cuts at all? Because the column cut leaves its output split by columns, and that is exactly the input a row cut wants. Chaining a column cut into a row cut moves no data between the two products. Section 4 tries the other orders.</p>
+</section>
+
+<!-- 2 -->
+<section id="layer">
+<h2><span class="n">02</span>The whole layer on 4 GPUs</h2>
+<p>This is one full layer: attention, then the feed-forward block, on one surface. The token rows run straight through. Walk it with <b>Next step</b>, or click any stage. Pick a GPU under <b>Show</b> to fade out everything that GPU does not hold; the labels then give that GPU's own shapes.</p>
+<p>Look for the pattern in both blocks: <b>column cut</b> (dashed vertical lines), then work that stays inside each GPU, then <b>row cut</b> (dashed horizontal lines), then the <b>all-reduce</b>.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Canvas</span><b>One MHA transformer layer, T tokens, 4 GPUs</b></div>
+  <div class="gv-wrap" id="lc-wrap"></div>
+</div>
+<h3>Every step in one table: <span id="lc-sum-t"></span></h3>
+<div class="tbl-wrap"><table class="gv-sum" id="lc-sum"></table></div>
+<div class="callout infer"><b>Details that are easy to get wrong</b>
+  <p><b>Biases.</b> A bias on W_Q, W_K, W_V or W_up is cut with the columns like the weight. A bias on W_O or W_down must be added <b>once</b>, after the all-reduce (or on one GPU only). Added on all 4 before the sum, it would be counted 4 times.</p>
+  <p><b>KV cache.</b> Each GPU keeps K and V for its own 2 heads only: <code>L × 128</code> each, a quarter of the cache. This clean split is why MHA is the easy case. With fewer KV heads than GPUs the cache gets copied instead (see the <a href="../decode-context-parallel/">decode context parallel</a> page).</p>
+  <p><b>Norms and residual adds</b> run on the full <code>T × 512</code> on every GPU, so that work is repeated 4 times. Sequence parallel removes that repetition by splitting those steps by token.</p>
+  <p><b>Training.</b> The backward pass mirrors this: the gradient with respect to <code>x̂</code> comes out as 4 partial sums at the column-cut weights, so it needs its own all-reduce there. Megatron-LM calls the pair of operators <code>f</code> (identity forward, all-reduce backward) and <code>g</code> (all-reduce forward, identity backward).</p>
+</div>
+</section>
+
+<!-- 3 -->
+<section id="allreduce">
+<h2><span class="n">03</span>The all-reduce, in matrices</h2>
+<p>After a row cut, every GPU holds a <code>T × 512</code> matrix of partial sums, and every GPU needs the total. That is an <b>all-reduce</b> (sum). The textbook way to do it is a <b>ring</b>, in two halves:</p>
+<ul>
+  <li><b>Reduce-scatter</b>: cut each partial into 4 column chunks of <code>T × 128</code>. In 3 steps, each GPU passes one chunk to its neighbour, who adds it to its own. Afterwards each GPU holds one chunk that is the finished sum.</li>
+  <li><b>All-gather</b>: in 3 more steps the finished chunks are passed round the ring until every GPU has all 4.</li>
+</ul>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Animation</span><b>Ring all-reduce of four T × 512 partial sums</b></div>
+  <p class="fig-sub">The 4 slots inside each chunk show whose partial sums have been added into it so far. A chunk with all 4 slots filled is finished.</p>
+  <div class="controls"><label class="ctl">Tokens T <select id="ar-t"><option value="1">1 (one decode step)</option><option value="16">16</option><option value="512" selected>512</option><option value="4096">4,096</option><option value="32768">32,768</option></select></label></div>
+  <div class="stepper"><button class="btn" id="ar-prev">← Back</button><button class="btn primary" id="ar-next">Next →</button><button class="btn" id="ar-play">▶ Auto-play</button><div class="dots" id="ar-dots"></div><span class="step-n" id="ar-n"></span></div>
+  <div id="ar-svg"></div>
+  <div class="note" id="ar-note"></div>
+  <div class="stats" id="ar-stats"></div>
+</div>
+<p>Each GPU sends <code>2 × 3/4 × T × 512</code> numbers in total. With <em>N</em> GPUs that is <code>2 (N−1)/N × T × 512</code>: 1× the message at TP 2, 1.5× at TP 4, 1.75× at TP 8, so it barely changes with the number of GPUs. The ring is the textbook algorithm. For small messages, such as one decode step, libraries often switch to algorithms with fewer steps that send more data, because then waiting costs more than sending.</p>
+</section>
+
+<!-- 4 -->
+<section id="order">
+<h2><span class="n">04</span>Why column first, then row</h2>
+<p>Each of the two products in the feed-forward block could be cut either way. Try the four combinations. The input <code>x̂</code> starts out the same on every GPU, the output must end up the same on every GPU (the residual add needs it), and the GELU in the middle needs <b>finished</b> numbers: <code>GELU(a + b) ≠ GELU(a) + GELU(b)</code>, so it cannot run on partial sums.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Interactive</span><b>Pick the cut for each weight</b></div>
+  <div class="controls"><span class="ctl">W_up (512 × 2048) <div id="cc-1"></div></span><span class="ctl">W_down (2048 × 512) <div id="cc-2"></div></span></div>
+  <div id="cc-svg"></div>
+  <div class="note" id="cc-note"></div>
+  <p class="chart-t">Numbers each GPU sends, per token, for one feed-forward block (TP 4, ring algorithms)</p>
+  <p class="chart-s">Collectives on the 2048-wide hidden layer are 4 times bigger than on the 512-wide output.</p>
+  <div class="bars" id="cc-bars"></div>
+</div>
+<p>The same logic holds for attention. Softmax needs each head's finished scores, and a column cut along head boundaries gives each GPU whole heads. The heads never interact until W_O, and W_O's row cut picks up exactly where the heads left off.</p>
+</section>
+
+<!-- 5 -->
+<section id="cost">
+<h2><span class="n">05</span>What it costs per GPU</h2>
+<p>Here is the example layer at different TP sizes. Weight memory and matrix work fall as 1/<em>N</em>. The traffic per GPU does not fall: it grows towards <code>4 × T × 512</code> numbers per layer. So the more GPUs share a layer, the more each one talks per unit of work. That is why TP is usually kept inside one server, where the GPUs have their fastest links.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Calculated</span><b>One layer, per GPU</b></div>
+  <div class="controls"><label class="ctl">Tokens T <select id="cs-t"><option value="1">1</option><option value="128">128</option><option value="2048" selected>2,048</option><option value="16384">16,384</option></select></label></div>
+  <div class="tbl-wrap"><table id="cs-tbl"></table></div>
+  <div class="note">Matrix work counts multiply-adds in the six weight products plus <code>Q · Kᵀ</code> and <code>P · V</code> over the full <code>T × T</code> (a causal mask could skip about half of those two). Traffic counts the numbers each GPU sends in the two ring all-reduces.</div>
+</div>
+</section>
+
+<!-- 6 -->
+<section id="recap">
+<h2><span class="n">06</span>Recap</h2>
+<div class="tbl-wrap"><table>
+  <tr><th>Weight</th><th>Shape</th><th>Cut</th><th>One GPU holds</th><th>Its output on one GPU</th><th>Communication after</th></tr>
+  <tr><td>W_Q, W_K, W_V</td><td class="mono">512 × 512</td><td>Columns, by head</td><td class="mono">512 × 128</td><td class="mono">T × 128, finished (2 heads)</td><td>None</td></tr>
+  <tr><td>attention core</td><td>no weight</td><td>Head axis</td><td>2 heads</td><td class="mono">T × 128, finished</td><td>None</td></tr>
+  <tr><td>W_O</td><td class="mono">512 × 512</td><td>Rows, by head</td><td class="mono">128 × 512</td><td class="mono">T × 512, partial sum</td><td><b>All-reduce</b> T × 512</td></tr>
+  <tr><td>W_up (and W_gate)</td><td class="mono">512 × 2048</td><td>Columns</td><td class="mono">512 × 512</td><td class="mono">T × 512, finished</td><td>None</td></tr>
+  <tr><td>W_down</td><td class="mono">2048 × 512</td><td>Rows</td><td class="mono">512 × 512</td><td class="mono">T × 512, partial sum</td><td><b>All-reduce</b> T × 512</td></tr>
+</table></div>
+<p><b>Sources.</b> The column-then-row scheme and the <code>f</code> / <code>g</code> operators are from Shoeybi et al., <a href="https://arxiv.org/abs/1909.08053">Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism</a> (2019). The ring all-reduce traffic, <code>2 (N−1)/N</code> times the message per GPU, is the standard bandwidth-optimal result.</p>
+<p><b>Not measured.</b> Every number on this page is arithmetic on the small example layer. Nothing was timed.</p>
+<footer>Part of the <a href="../">LLM architecture diagrams</a> collection. Related: <a href="../decode-context-parallel/">decode context parallel</a>, <a href="../context-parallel/">context parallel vs sequence parallel</a>.</footer>
+</section>
+</main>
+</div>
+<script src="../sharding-kit/mx.js?v=1"></script>
+<script src="../sharding-kit/blocks.js?v=1"></script>
+<script src="app.js?v=2"></script>
+</body>
+</html>

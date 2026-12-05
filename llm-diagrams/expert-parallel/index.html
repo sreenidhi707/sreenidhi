@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Expert parallel, drawn as matrices</title>
+<meta name="description" content="How expert parallelism shards a mixture-of-experts layer across 4 GPUs: whole experts per GPU, the router, all-to-all dispatch and combine, load imbalance, and how it compares with tensor-parallel experts. Drawn as matrix products.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../context-parallel/style.css?v=2">
+<link rel="stylesheet" href="../sharding-kit/sharding.css?v=1">
+</head>
+<body>
+<header class="top">
+  <a class="home" href="../" title="All diagrams">←</a>
+  <div class="brand"><b>Expert parallel, drawn as matrices</b><span>Sharding strategies, part 2 · one MoE layer on 4 GPUs</span></div>
+  <button class="icon-btn" id="theme" title="Toggle light / dark" aria-label="Toggle theme">◐</button>
+</header>
+
+<div class="wrap">
+<nav class="toc" id="toc">
+  <a href="#router">1 · The router, as a matrix</a>
+  <a href="#layer">2 · The MoE layer on 4 GPUs</a>
+  <a href="#a2a">3 · The all-to-all, as a matrix</a>
+  <a href="#balance">4 · Load imbalance</a>
+  <a href="#vs-tp">5 · EP or TP for the experts?</a>
+  <a href="#recap">6 · Recap</a>
+</nav>
+
+<main>
+<section class="hero">
+  <div class="kicker">Sharding explainer · expert parallel</div>
+  <h1>Expert parallel: give each GPU whole experts, and move the tokens to them</h1>
+  <p class="lede">In a mixture-of-experts (MoE) layer the feed-forward block is replaced by many smaller ones, the experts, and each token uses only a few of them. Expert parallel (EP) does not cut any weight matrix. It deals whole experts out to GPUs, and then sends every token to the GPUs that hold the experts it picked.</p>
+  <div class="callout plain"><b>The example used throughout</b><p>The layer from <a href="../tensor-parallel/">part 1</a> with its feed-forward block swapped for an MoE: <b>8 experts</b>, each a GELU MLP <code>512 → 1024 → 512</code>, and every token goes through its <b>top 2</b>. So a token still uses <code>2 × 1024 = 2048</code> hidden units, the same work as part 1's dense block, while the layer stores 4 times the feed-forward weights. <b>4 GPUs</b>, 2 experts each: E0 and E1 on GPU 0, E2 and E3 on GPU 1, and so on.</p>
+  <p><b>16 tokens</b> are in the step, 4 on each GPU, because attention ran data parallel: each GPU served its own requests. (When attention is tensor parallel instead, every GPU holds every token, and the MoE changes: that is the <a href="../tensor-expert-parallel/">TEP page</a>.)</p></div>
+  <div class="callout plain"><b>How to read every picture</b><p>As in part 1: <b>input on the left</b>, <b>weight on top</b>, <b>output in the middle</b>, rows are tokens, <b style="color:var(--k)">purple</b> edges mark the summed dimension, and colour says which GPU holds a piece. New here: the small <b>tag</b> to the left of a row says where that row came from (the token's home GPU, or the expert that produced it).</p></div>
+  <div class="qa"><b>EP in five lines</b>
+    <ol>
+      <li><b>Router</b>, on each GPU for its own tokens: <code>x̂ · W_g</code> scores the 8 experts; keep the top 2. No communication.</li>
+      <li><b>All-to-all dispatch</b>: each token's row goes to the GPUs holding its 2 experts.</li>
+      <li><b>Experts</b>: each GPU runs its 2 whole experts on the rows it received. No weight is cut, so no partial sums.</li>
+      <li><b>All-to-all combine</b>: every output row goes back to its token's GPU.</li>
+      <li><b>Weighted sum</b>: <code>y = p₁ · (1st expert's row) + p₂ · (2nd expert's row)</code>. No all-reduce anywhere.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- 1 -->
+<section id="router">
+<h2><span class="n">01</span>The router, as a matrix</h2>
+<p>The router is one tiny product: <code>S = x̂ · W_g</code> with <code>W_g</code> of shape <code>512 × 8</code>, one column per expert. Each row of <code>S</code> scores one token against all 8 experts. A softmax turns the row into probabilities, the 2 largest are kept, and those two are rescaled to add up to 1: the gates <code>p₁</code> and <code>p₂</code>.</p>
+<p>Coloured cells in <code>S</code> are the chosen experts, in the colour of the GPU that holds them. Each row's two colours are the GPUs its token must visit. Hover over a row for its numbers. The routing tabs apply to every figure on this page; the scores are made up, but the mechanics are real.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Interactive</span><b>Routing 16 tokens to 8 experts</b></div>
+  <div class="controls"><span class="ctl">Routing <span class="rt-tabs"></span></span><button class="btn rt-roll">Re-roll</button></div>
+  <div id="rt-svg"></div>
+  <div class="note" id="rt-note"></div>
+</div>
+</section>
+
+<!-- 2 -->
+<section id="layer">
+<h2><span class="n">02</span>The MoE layer on 4 GPUs</h2>
+<p>One row per GPU, one column per step. Each GPU starts with its own 4 tokens. Walk it with <b>Next step</b>: on the two all-to-all steps, dots run along the wires, one per row, in the colour of the token's home GPU. Under <b>Show</b>, pick a GPU to fade out the others.</p>
+<p>Look at the expert inputs in step 3. Their row tags come in every colour, because each expert collects rows from all 4 GPUs. Their heights differ, because experts are not picked equally often. That difference is the load imbalance of section 4.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Canvas</span><b>One MoE layer, 16 tokens, 4 GPUs, 2 whole experts each</b></div>
+  <div class="gv-wrap" id="mc-wrap"></div>
+</div>
+<h3>Every step in one table: <span id="mc-sum-t"></span></h3>
+<div class="tbl-wrap"><table class="gv-sum" id="mc-sum"></table></div>
+<div class="callout infer"><b>Details that are easy to get wrong</b>
+  <p><b>Two all-to-alls, no all-reduce.</b> No weight is cut, so no GPU ever holds a partial sum. The only communication is moving whole rows: out to the experts, and back.</p>
+  <p><b>A row can stay home.</b> If a token picks an expert on its own GPU, that row is not sent anywhere. With 4 GPUs and uniform routing, about 1 in 4 rows stays.</p>
+  <p><b>Grouped products.</b> In real kernels a GPU's 2 experts run as one "grouped GEMM" over a variable number of rows each, rather than as separate launches. The maths is what is drawn.</p>
+  <p><b>Training.</b> The backward pass runs the same two all-to-alls in reverse order, carrying gradients of the rows.</p>
+</div>
+</section>
+
+<!-- 3 -->
+<section id="a2a">
+<h2><span class="n">03</span>The all-to-all, as a matrix</h2>
+<p>Who sends how many rows to whom is itself a <code>4 × 4</code> matrix: entry <code>[g, h]</code> counts the rows that start on GPU <em>g</em> and go to GPU <em>h</em>. The diagonal stays home and costs nothing. Row sums are what each GPU sends; column sums are what each receives. The combine step is the same traffic in reverse, so its matrix is the <b>transpose</b>.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Interactive</span><b>Rows sent between GPUs, for the routing above</b></div>
+  <div class="controls"><span class="ctl">Routing <span class="rt-tabs"></span></span><button class="btn rt-roll">Re-roll</button><span class="ctl">Step <span id="a2a-dir"></span></span></div>
+  <div class="tbl-wrap"><table class="heat" id="a2a-tbl"></table></div>
+  <div class="stats" id="a2a-stats"></div>
+  <div class="note" id="a2a-note"></div>
+</div>
+<p>Each row is <code>1 × 512</code> numbers. With <em>T</em> tokens per GPU, top-2 routing and uniform choices, each GPU sends about <code>2T × 3/4 = 1.5 T</code> rows in each direction. Unlike the all-reduce in TP, that does not grow with the number of GPUs: a token visits 2 experts whether there are 4 GPUs or 64.</p>
+</section>
+
+<!-- 4 -->
+<section id="balance">
+<h2><span class="n">04</span>Load imbalance</h2>
+<p>Every GPU must finish its experts before the combine step can complete, so the step takes as long as the <b>busiest</b> GPU. With 32 (token, expert) rows and 4 GPUs, a perfect split is 8 rows each. Switch to <b>Skewed</b> to see what a popular expert does.</p>
+<p>A common guard is a <b>capacity</b>: each expert accepts at most <code>capacity factor × (rows ÷ experts)</code> rows, and the rest are dropped (that token's output skips that expert) or sent elsewhere. Training also adds a pressure to balance: an auxiliary loss, or, in DeepSeek-V3, a per-expert bias on the router scores. At inference time systems copy hot experts onto extra GPUs instead (DeepSeek's EPLB).</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Simulation</span><b>Rows per expert and per GPU</b></div>
+  <div class="controls"><span class="ctl">Routing <span class="rt-tabs"></span></span><button class="btn rt-roll">Re-roll</button>
+    <label class="ctl">Capacity factor <input type="range" id="lb-cf" min="1" max="3" step=".25" value="1.5"><output id="lb-cf-o"></output></label></div>
+  <p class="chart-t">Rows per expert</p><p class="chart-s">Bar colour = the GPU holding the expert. The dashed line is each expert's capacity; rows beyond it are dropped.</p>
+  <div class="bars" id="lb-e"></div>
+  <p class="chart-t" style="margin-top:14px">Rows per GPU (after dropping)</p><p class="chart-s">The step waits for the longest bar.</p>
+  <div class="bars" id="lb-g"></div>
+  <div class="stats" id="lb-stats"></div>
+</div>
+</section>
+
+<!-- 5 -->
+<section id="vs-tp">
+<h2><span class="n">05</span>EP or TP for the experts?</h2>
+<p>The experts could instead be tensor parallel, exactly like part 1's feed-forward block: cut <b>every</b> expert into 4 (columns of <code>W_up</code>, rows of <code>W_down</code>) and finish with an all-reduce. Both ways each GPU stores a quarter of the expert weights. They differ in everything else.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Calculated</span><b>One MoE layer, per GPU, 4 GPUs, uniform routing</b></div>
+  <div class="controls"><label class="ctl">Tokens per GPU, T <select id="vs-t"><option value="1">1</option><option value="64">64</option><option value="512" selected>512</option><option value="4096">4,096</option></select></label></div>
+  <div class="tbl-wrap"><table id="vs-tbl"></table></div>
+  <div class="note">TP inside the experts needs every token on every GPU first (here 4T tokens), so it fits after tensor-parallel attention: that combination is the TEP page's baseline. "Numbers sent" counts ring all-reduce traffic for TP and both all-to-all directions for EP.</div>
+</div>
+<p>In short: EP keeps each expert's products full width and its traffic independent of the GPU count, which is why large MoE deployments use it. It pays with load imbalance and with an all-to-all, which is harder to make fast than an all-reduce because every GPU talks to every other in uneven amounts.</p>
+</section>
+
+<!-- 6 -->
+<section id="recap">
+<h2><span class="n">06</span>Recap</h2>
+<div class="tbl-wrap"><table>
+  <tr><th>Step</th><th>Product</th><th>Cut</th><th>One GPU holds</th><th>Communication</th></tr>
+  <tr><td>Router</td><td class="mono">x̂[4×512] · W_g[512×8]</td><td>Tokens (data parallel)</td><td class="mono">its 4 tokens, all of W_g</td><td>None</td></tr>
+  <tr><td>Dispatch</td><td>copy rows</td><td>Rows regrouped by expert</td><td class="mono">rows for its 2 experts</td><td><b>All-to-all</b></td></tr>
+  <tr><td>Experts</td><td class="mono">X_e · W_up,e[512×1024] · W_down,e[1024×512]</td><td>Expert axis: 8 → 4 × 2</td><td class="mono">2 whole experts</td><td>None</td></tr>
+  <tr><td>Combine</td><td>copy rows back</td><td>Rows regrouped by token</td><td class="mono">both expert outputs of its tokens</td><td><b>All-to-all</b> (transposed)</td></tr>
+  <tr><td>Weighted sum</td><td class="mono">p₁ · R₁ + p₂ · R₂</td><td>Tokens</td><td class="mono">y [4×512]</td><td>None</td></tr>
+</table></div>
+<p><b>Sources.</b> Expert parallelism with all-to-all dispatch and combine: Lepikhin et al., <a href="https://arxiv.org/abs/2006.16668">GShard</a> (2020). Capacity factor: Fedus et al., <a href="https://arxiv.org/abs/2101.03961">Switch Transformers</a> (2021). Top-2 of 8 with gates renormalised over the chosen two: <a href="https://arxiv.org/abs/2401.04088">Mixtral of Experts</a> (2024). Bias-based balancing: <a href="https://arxiv.org/abs/2412.19437">DeepSeek-V3 technical report</a>; hot-expert replication: <a href="https://github.com/deepseek-ai/EPLB">EPLB</a>.</p>
+<p><b>Not measured.</b> The router scores are random numbers from a fixed seed, and every figure is arithmetic on the small example layer.</p>
+<footer>Part of the <a href="../">LLM architecture diagrams</a> collection. Part 1: <a href="../tensor-parallel/">tensor parallel</a>. Next: <a href="../tensor-expert-parallel/">TEP, tensor-parallel attention with expert-parallel MoE</a>.</footer>
+</section>
+</main>
+</div>
+<script src="../sharding-kit/mx.js?v=1"></script>
+<script src="../sharding-kit/blocks.js?v=1"></script>
+<script src="app.js?v=1"></script>
+</body>
+</html>

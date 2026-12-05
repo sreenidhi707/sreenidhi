@@ -1,0 +1,35 @@
+/* Styles shared by the sharding explainers (tensor parallel, expert parallel, TEP). Loaded after ../context-parallel/style.css. */
+:root { --k: var(--r6); }
+.qa { border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 10px; background: var(--panel); padding: 10px 14px; margin: 12px 0; max-width: 800px; }
+.qa > b { display: block; margin-bottom: 2px; }
+.qa ol { margin: 4px 0; }
+.gv-wrap.full { position: fixed; inset: 0; z-index: 60; background: var(--bg); padding: 12px 14px; display: flex; flex-direction: column; overflow: auto; }
+.gv-wrap.full .gv { flex: 1; height: auto; min-height: 300px; }
+.gv-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 6px 0 8px; font-size: 13px; }
+.gv-bar .hint { color: var(--muted); font-size: 12.5px; margin-left: auto; }
+.gv { position: relative; height: min(70vh, 560px); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; cursor: grab; touch-action: none; user-select: none;
+  background-color: var(--bg); background-image: radial-gradient(var(--grid) 1.2px, transparent 1.3px); background-size: 22px 22px; }
+.gv.dragging { cursor: grabbing; }
+.fig .gv svg { width: 100%; height: 100%; }
+.gv-stage { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; cursor: pointer; }
+.gv-stage:hover { stroke: var(--blue); }
+.gv-stage.sel { stroke: var(--accent); stroke-width: 3.5; }
+.gv-sum td { font-size: 12.5px; min-width: 120px; } .gv-sum td:first-child { white-space: normal; min-width: 150px; }
+.gv-sum tr.on td { background: var(--accent-soft); }
+.legend i.k { background: var(--k); height: 4px; width: 18px; border-radius: 2px; }
+.legend i.cut { width: 18px; height: 0; border-top: 2.5px dashed var(--ink); border-radius: 0; }
+.legend i.pale { opacity: .45; }
+.legend i.pill { background: var(--ink); width: 22px; border-radius: 6px; }
+.pr-read { font-size: 14px; }
+.pr-read b.g { padding: 0 5px; border-radius: 4px; }
+.stepcap { font-size: 14px; min-height: 2.6em; }
+.bars .bar-row { grid-template-columns: 150px minmax(0, 1fr) 210px; }
+.bars .bar-row.on span:first-child { font-weight: 700; }
+@media (max-width: 640px) { .bars .bar-row { grid-template-columns: 96px minmax(0, 1fr) 120px; } }
+.eq { font: 13px var(--mono); background: var(--bg2); border-radius: 8px; padding: 9px 12px; margin: 10px 0; overflow-x: auto; white-space: pre; line-height: 1.75; }
+td.mono { font-family: var(--mono); font-size: 12.5px; }
+.heat td.num { text-align: center; font-weight: 600; }
+.heat td.cellv { text-align: center; font: 600 13px var(--mono); min-width: 58px; }
+.heat th.num { text-align: center; }
+.tok-list { font: 12.5px var(--mono); }
+.tok-list span { display: inline-block; margin: 0 10px 2px 0; }
