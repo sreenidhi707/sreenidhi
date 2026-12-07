@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data parallel and ZeRO, drawn as matrices</title>
+<meta name="description" content="How data parallel training splits the batch across 4 GPUs, why the weight gradient needs an all-reduce, and how ZeRO stages 1, 2 and 3 (FSDP) shard the optimizer states, gradients and weights. Matrix pictures, a step-by-step canvas, memory at scale, communication overlap, and ZeRO-3 compared with tensor parallel.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../context-parallel/style.css?v=2">
+<link rel="stylesheet" href="../sharding-kit/sharding.css?v=1">
+<style>
+  .legend i.hatch { background: repeating-linear-gradient(135deg, var(--neutral-s) 0 2px, var(--empty-f) 2px 5px); }
+  .legend i.ghost { background: var(--panel); border: 1.2px dashed var(--neutral-s); }
+  .legend i.f { background: color-mix(in srgb, var(--r0) 38%, var(--panel)); border: 1px solid var(--r0); }
+  .legend i.b { background: var(--r0); }
+  .legend i.ag { background: color-mix(in srgb, var(--ink) 12%, var(--panel)); border: 1px solid var(--ink); }
+  .legend i.rs { background: color-mix(in srgb, var(--ink) 38%, var(--panel)); border: 1px solid var(--ink); }
+  .legend i.ar { background: var(--ink); }
+  .legend i.sw { background: color-mix(in srgb, var(--ink) 72%, var(--panel)); }
+  .legend i.sg { background: color-mix(in srgb, var(--ink) 42%, var(--panel)); }
+  .legend i.so { background: color-mix(in srgb, var(--ink) 22%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 45%, var(--panel)); }
+  .bars .trk.stk i.so { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 45%, var(--panel)); }
+  .legend i.capl { width: 0; height: 14px; border-left: 2px dashed var(--bad); border-radius: 0; }
+  .bars .trk.stk { position: relative; display: flex; gap: 2px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); }
+  .bars .trk.stk i { border-radius: 0; flex: none; }
+  .bars .trk.stk i:last-of-type { border-radius: 0 4px 4px 0; }
+  .bars .trk .capl { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px dashed var(--bad); }
+  .bars .bar-row.on span:first-child { font-weight: 700; color: var(--ink); }
+  .tl-box { transition: opacity .15s; }
+  #pr-svg svg, #km-svg svg { cursor: default; }
+  .ctl.hide { display: none; }
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="home" href="../" title="All diagrams">←</a>
+  <div class="brand"><b>Data parallel and ZeRO, drawn as matrices</b><span>Sharding strategies, part 5 · one layer, 4 GPUs, one training step</span></div>
+  <button class="icon-btn" id="theme" title="Toggle light / dark" aria-label="Toggle theme">◐</button>
+</header>
+
+<div class="wrap">
+<nav class="toc" id="toc">
+  <a href="#cut">1 · What data parallel cuts</a>
+  <a href="#keep">2 · What each GPU keeps</a>
+  <a href="#step">3 · One training step</a>
+  <a href="#memory">4 · Memory at scale</a>
+  <a href="#comm">5 · Hiding the communication</a>
+  <a href="#vs-tp">6 · ZeRO-3 or TP?</a>
+  <a href="#recap">7 · Recap</a>
+</nav>
+
+<main>
+<section class="hero">
+  <div class="kicker">Sharding explainer · data parallel and ZeRO</div>
+  <h1>Data parallel and ZeRO: split the batch, then stop keeping four copies of everything</h1>
+  <p class="lede">Parts 1 to 4 cut the model. Data parallel (DP) cuts the batch instead: every GPU runs the whole model on its own sequences, and the forward pass needs no communication at all. The cost shows up in two places. In the backward pass, each GPU's weight gradient is only a partial sum. And every GPU keeps a full copy of the weights, the gradients and the optimizer state. ZeRO keeps DP's arithmetic and removes the copies, one kind at a time.</p>
+  <div class="callout plain"><b>The example used throughout</b><p>The layer from <a href="../tensor-parallel/">part 1</a>: hidden size <code>d = 512</code>, 8 heads of 64, feed-forward width 2048. It has 6 weight matrices, 3.1M numbers. The pictures follow one of them, <code>W_up</code> <code>[512 × 2048]</code>. The batch is 4 sequences of 256 tokens, <code>T = 1,024</code> rows, on <b>4 GPUs</b>: one sequence each. Training uses mixed-precision Adam. Weights and gradients are bf16 (2 bytes each). Adam also keeps an fp32 master copy of each weight and two running averages, <code>m</code> and <code>v</code> (4 bytes each). That is 16 bytes per weight.</p></div>
+  <div class="callout plain"><b>How to read every picture</b><p>Each product is drawn with the <b>left operand on the left</b>, the <b>right operand (usually the weight) on top</b> and the <b>result in the middle</b>, where they meet. Rows of activations are tokens. Weights are written <code>[in × out]</code> and applied as <code>Y = X · W</code>. Training adds two products per weight: <code>dX = dY · Wᵀ</code>, the gradient passed down to the layer below, and <code>dW = Xᵀ · dY</code>, the gradient of the weight itself. The <b style="color:var(--k)">purple</b> edges mark the dimension that is summed away. Colour says which GPU holds a piece; grey means every GPU holds the same full copy.</p></div>
+  <div class="qa"><b>DP and ZeRO in four lines</b>
+    <ol>
+      <li>DP cuts the <b>batch</b>. Each GPU gets whole sequences, the rows of <code>X</code>, and a full copy of the model. The forward pass and the input gradients need nothing from the other GPUs.</li>
+      <li>The weight gradient <code>dW = Xᵀ · dY</code> sums over the tokens, which is the very dimension that was cut. Each GPU holds a full-size partial sum, and an <b>all-reduce</b> adds the 4 of them, every step.</li>
+      <li>An all-reduce is a <b>reduce-scatter</b> followed by an <b>all-gather</b>. ZeRO-1 and ZeRO-2 stop halfway. Each GPU keeps a quarter of the summed gradient, updates only that quarter of the weights, and then all-gathers the weights. The traffic is the same as DP, and the optimizer state (and then the gradients) shrink to a quarter.</li>
+      <li><b>ZeRO-3</b> (FSDP) also stores only a quarter of the weights. It gathers each layer just before using it, in the forward pass and again in the backward pass. That costs 1.5 times DP's traffic and divides all 16 bytes per weight by the number of GPUs.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- 1 -->
+<section id="cut">
+<h2><span class="n">01</span>What data parallel cuts</h2>
+<p>In training, every weight is used in three products. Here they are for <code>W_up</code>, with the batch cut 4 ways: GPU <em>g</em> gets sequence <em>g</em> + 1, rows 256<em>g</em> to 256<em>g</em> + 255. Two of the three products come out finished. The third sums over the cut.</p>
+<p>Hover over (or tap) a block to pick out one GPU's share.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Interactive</span><b>The three products of W_up in a training step</b></div>
+  <div class="controls"><span class="ctl">Sharding <span id="pr-mode"></span></span></div>
+  <div class="legend" id="pr-leg"></div>
+  <div id="pr-svg"></div>
+  <div class="note" id="pr-note"></div>
+</div>
+<p>Every matrix in the model works this way, and so does attention: a token only attends to tokens of its own sequence, and each GPU holds whole sequences. Cutting <em>inside</em> a sequence is a different strategy with its own communication, <a href="../context-parallel/">context parallel</a>.</p>
+</section>
+
+<!-- 2 -->
+<section id="keep">
+<h2><span class="n">02</span>What each GPU keeps</h2>
+<p>Training keeps five numbers for every weight: the bf16 weight used in the products, its bf16 gradient, and three fp32 numbers for the optimizer, which are the master copy of the weight and Adam's <code>m</code> and <code>v</code>. That is 2 + 2 + 4 + 4 + 4 = 16 bytes. Plain DP keeps all of it on every GPU, so 4 GPUs hold 4 identical copies. Each ZeRO stage stops copying one more kind.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Interactive</span><b>The layer's 6 matrices, five times over, on 4 GPUs</b></div>
+  <div class="controls"><span class="ctl">Sharding <span id="km-mode"></span></span></div>
+  <div class="legend" id="km-leg"></div>
+  <div id="km-svg"></div>
+  <div class="stats" id="km-stats"></div>
+  <div class="note" id="km-note"></div>
+</div>
+<p>This cut is about <b>storage</b>, not arithmetic. No product is ever computed on a quarter of a weight: whoever needs a whole matrix gathers it first. That is why ZeRO can cut every matrix the same way, while TP in <a href="../tensor-parallel/">part 1</a> had to alternate column and row cuts to keep the products local. PyTorch's FSDP cuts each matrix along its output features, the columns here. DeepSpeed's ZeRO flattens all the weights into one long vector and cuts that into equal pieces, which can split a matrix anywhere.</p>
+</section>
+
+<!-- 3 -->
+<section id="step">
+<h2><span class="n">03</span>One training step, step by step</h2>
+<p>Here is the order of events for <code>W_up</code>, on all 4 GPUs at once. Each column is one GPU, and time runs down the page. Switch between DP and the ZeRO stages. The matrix products never change. What changes is how much each GPU keeps, and which collectives connect the steps. Walk through it with <b>Next step</b>, or click any stage.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Canvas</span><b>W_up through one training step, 4 GPUs</b></div>
+  <div class="gv-wrap" id="ts-wrap"></div>
+</div>
+<h3>Every step in one table: <span id="ts-sum-t"></span></h3>
+<div class="tbl-wrap"><table class="gv-sum" id="ts-sum"></table></div>
+<div class="callout infer"><b>Details that are easy to get wrong</b>
+  <p><b>All-reduce = reduce-scatter + all-gather.</b> A ring all-reduce runs in exactly these two halves. In each half a GPU sends <code>(N − 1)/N</code> of the data, ¾ here. ZeRO-1 and ZeRO-2 keep both halves but put the optimizer step between them, and gather the new weights instead of the summed gradients. So they send exactly as much as DP.</p>
+  <p><b>Adam works number by number.</b> Updating one weight needs only that weight's gradient, <code>m</code> and <code>v</code>. That is why the optimizer can be cut anywhere, and why each GPU's quarter of the update needs nothing from the others.</p>
+  <p><b>ZeRO-1 or ZeRO-2.</b> Both reduce-scatter the gradients. Under ZeRO-1 each GPU still has a full-size gradient buffer, because the backward pass writes the whole partial <code>dW</code> into it. ZeRO-2 reduce-scatters bucket by bucket while the backward pass runs, and frees the other three quarters of each bucket as soon as it is sent.</p>
+  <p><b>Every layer, in turn.</b> A real model repeats these steps for every matrix of every layer. ZeRO-3 gathers each layer just before it is needed, and the gradient collectives start while the backward pass is still working on earlier layers. Section 5 shows that timing.</p>
+</div>
+</section>
+
+<!-- 4 -->
+<section id="memory">
+<h2><span class="n">04</span>Memory at scale</h2>
+<p>For a whole model of <code>Ψ</code> weights on <code>N</code> GPUs, the bytes per GPU follow straight from the 16 bytes per weight. These are the formulas of the ZeRO paper (Rajbhandari et al., figure 1). Pick a model size and a number of GPUs. The dashed line is the memory of one 80 GB GPU.</p>
+<div class="eq">per GPU, Ψ weights, N GPUs, mixed-precision Adam (2 + 2 + 12 bytes per weight)
+DP       2Ψ  +  2Ψ  +  12Ψ          = 16Ψ
+ZeRO-1   2Ψ  +  2Ψ  +  12Ψ / N
+ZeRO-2   2Ψ  + (2 + 12)Ψ / N
+ZeRO-3  (2 + 2 + 12)Ψ / N           = 16Ψ / N</div>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Calculated</span><b>Model states per GPU: weights, gradients, Adam</b></div>
+  <div class="controls">
+    <span class="ctl">Model size Ψ <span id="ms-psi"></span></span>
+    <span class="ctl">GPUs N <span id="ms-n"></span></span>
+  </div>
+  <div class="legend"><span><i class="sw"></i>weights, bf16</span><span><i class="sg"></i>gradients, bf16</span><span><i class="so"></i>Adam: master weights, m, v (fp32)</span><span><i class="capl"></i>80 GB: one GPU</span></div>
+  <div class="bars" id="ms-bars"></div>
+  <p class="chart-t">Largest model whose states fit in 80 GB, with this many GPUs</p><p class="chart-s">Model states only: activations and working buffers need room too.</p>
+  <div class="stats" id="ms-stats"></div>
+  <div class="note" id="ms-note"></div>
+</div>
+</section>
+
+<!-- 5 -->
+<section id="comm">
+<h2><span class="n">05</span>Hiding the communication</h2>
+<p>The bytes sent matter less than whether the GPU sits waiting for them. Collectives run on the network while the GPU computes, so the real question is how much of them is left over, <b>exposed</b>. The chart shows one GPU (the other 3 look the same) running an 8-layer model for one training step. One row shows its compute, the other its network.</p>
+<ul>
+  <li><b>DP</b> all-reduces each layer's gradients as soon as the backward pass has made them. PyTorch's DDP groups them into buckets of 25 MiB for this. Only the last bucket, the first layer's, is left over at the end.</li>
+  <li><b>ZeRO-1 / 2</b> reduce-scatters each layer's gradients in the same way. After the optimizer step it all-gathers the new weights, drawn here at the end of the step. Frameworks can instead start the next forward pass while this runs.</li>
+  <li><b>ZeRO-3</b> also gathers each layer's weights before its forward pass and again before its backward pass. Each gather is <b>prefetched</b> one layer ahead, during the previous layer's compute.</li>
+  <li><b>ZeRO-3, keeping the weights after the forward pass</b>, skips the second gather and holds the gathered layers until the backward pass is done. Llama 3 was trained this way.</li>
+</ul>
+<div class="eq">c = time to all-gather one layer's weights ÷ time of that layer's forward pass
+  ≈ (N − 1)/N × GPU speed (FLOP/s) ÷ (tokens per GPU × network speed (bytes/s))
+for example: 400 TFLOP/s, 50 GB/s, 4,096 tokens per GPU → c ≈ 2;  inside one server at 450 GB/s → c ≈ 0.2</div>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Simulation</span><b>One training step of an 8-layer model, seen from one GPU</b></div>
+  <div class="controls">
+    <span class="ctl">Sharding <span id="cm-mode"></span></span>
+    <span class="ctl">Network: c = <span id="cm-c"></span></span>
+  </div>
+  <div class="legend" id="cm-leg"></div>
+  <div id="cm-svg"></div>
+  <div class="stats" id="cm-stats"></div>
+  <div class="note" id="cm-note"></div>
+</div>
+<p>Two knobs control <code>c</code>. More tokens per GPU means more compute for the same bytes, so a large batch hides the network better. A faster network helps directly. That is why ZeRO-3 is happiest inside a server, and why large runs often use <b>hybrid sharding</b> (HSDP in PyTorch): ZeRO-3 within a server, plain DP copies across servers, where only the gradient all-reduce has to cross the slower links.</p>
+</section>
+
+<!-- 6 -->
+<section id="vs-tp">
+<h2><span class="n">06</span>ZeRO-3 or TP?</h2>
+<p>ZeRO-3 and TP 4 both leave each GPU with a quarter of every weight, a quarter of its gradient and a quarter of its Adam state. They move different things, though. ZeRO-3 moves <b>weights</b>, an amount set by the size of the model. TP moves <b>activations</b>, an amount set by the number of tokens.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Calculated</span><b>One layer, one training step, per GPU</b></div>
+  <div class="controls"><label class="ctl">Tokens in the step, T (all 4 GPUs together) <select id="vt-t"><option value="1024" selected>1,024 (this page's batch)</option><option value="4096">4,096</option><option value="16384">16,384</option><option value="65536">65,536</option></select></label></div>
+  <div class="tbl-wrap"><table id="vt-tbl"></table></div>
+  <p class="chart-t">Numbers each GPU sends for one layer in one training step</p><p class="chart-s">Ring collectives on 4 GPUs. TP: 2 all-reduces of T × 512 in the forward pass and 2 in the backward pass.</p>
+  <div class="bars" id="vt-bars"></div>
+  <div class="note" id="vt-note"></div>
+</div>
+<p><b>All of them, at scale.</b> Large runs combine these strategies. Inside a server, TP or ZeRO-3 splits each layer. Across servers, PP splits the layers (<a href="../pipeline-parallel/">part 4</a>). DP copies then multiply all of that. DeepSeek-V3 was trained with 16-way pipeline parallel, 64-way expert parallel across 8 servers (<a href="../expert-parallel/">part 2</a>), and ZeRO-1 data parallel. Llama 3 used FSDP as its data parallel, inside a four-way combination with tensor, context and pipeline parallel. It sharded the optimizer states and gradients, and did not reshard the weights after the forward pass.</p>
+</section>
+
+<!-- 7 -->
+<section id="recap">
+<h2><span class="n">07</span>Recap</h2>
+<div class="tbl-wrap"><table>
+  <tr><th>Per GPU, N GPUs</th><th>DP</th><th>ZeRO-1</th><th>ZeRO-2</th><th>ZeRO-3 (FSDP)</th></tr>
+  <tr><td>Batch</td><td colspan="4">1/N of the sequences, whole; every matrix product exactly as on one GPU</td></tr>
+  <tr><td>Weights, bf16</td><td>whole</td><td>whole</td><td>whole</td><td>1/N; each layer gathered whole while it runs</td></tr>
+  <tr><td>Gradients, bf16</td><td>whole</td><td>whole</td><td>1/N</td><td>1/N</td></tr>
+  <tr><td>Adam: master weights, m, v</td><td>whole</td><td>1/N</td><td>1/N</td><td>1/N</td></tr>
+  <tr><td>Bytes per weight</td><td class="mono">16</td><td class="mono">4 + 12/N</td><td class="mono">2 + 14/N</td><td class="mono">16/N</td></tr>
+  <tr><td>Communication per step</td><td>all-reduce dW: 2Ψ</td><td>reduce-scatter dW, all-gather W: 2Ψ</td><td>the same, reduce-scatter during the backward pass: 2Ψ</td><td>all-gather W twice, reduce-scatter dW: 3Ψ</td></tr>
+  <tr><td>Optimizer work</td><td>the whole update, the same on every GPU</td><td colspan="3">1/N of the update each</td></tr>
+</table></div>
+<p>The communication volumes are the ZeRO paper's, which counts <code>Ψ</code> for each half of an all-reduce; a ring sends <code>(N − 1)/N</code> of that per GPU.</p>
+<p><b>Sources.</b> Rajbhandari et al., <a href="https://arxiv.org/abs/1910.02054">ZeRO: Memory Optimizations Toward Training Trillion Parameter Models</a> (2020): figure 1, sections 5 and 7. PyTorch documentation for <a href="https://docs.pytorch.org/docs/stable/generated/torch.nn.parallel.DistributedDataParallel.html">DistributedDataParallel</a> (gradient buckets of 25 MiB, overlapped with the backward pass) and for <a href="https://docs.pytorch.org/docs/stable/distributed.fsdp.fully_shard.html">FSDP2 fully_shard</a> (each weight cut along dim 0, <code>reshard_after_forward</code>). <a href="https://arxiv.org/abs/2407.21783">The Llama 3 Herd of Models</a>, section 3.3.2. <a href="https://arxiv.org/abs/2412.19437">DeepSeek-V3 technical report</a>, section 3.2.</p>
+<p><b>Not measured.</b> The memory figures are arithmetic on model states only. The timeline is a simulation with idealised times: a backward pass costs twice the forward pass, collectives run at a fixed speed, and the optimizer step is not drawn.</p>
+<footer>Part of the <a href="../">LLM architecture diagrams</a> collection. Sharding strategies: part 1, <a href="../tensor-parallel/">tensor parallel</a>; part 2, <a href="../expert-parallel/">expert parallel</a>; part 3, <a href="../tensor-expert-parallel/">TEP</a>; part 4, <a href="../pipeline-parallel/">pipeline parallel</a>.</footer>
+</section>
+</main>
+</div>
+<script src="../sharding-kit/mx.js?v=1"></script>
+<script src="../sharding-kit/blocks.js?v=2"></script>
+<script src="app.js?v=1"></script>
+</body>
+</html>
