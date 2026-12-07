@@ -211,7 +211,7 @@ function expertChain(L, o) {
 
 // =================================================================== the stepped canvas
 /* cfg: p (id prefix), order, st (state, st.sel = selected stage), controls [{ key, label, opts, refit }], extraBar (html),
-   draw(fg, st) -> { boxes: { id: [x0, x1, y0, y1] }, WW, WH }, titles(st), info(st) -> { id: [title, product, cut, holds, comm] },
+   draw(fg, st) -> { boxes: { id: [x0, x1, y0, y1] }, WW, WH, focus?: { id: box to zoom to instead } }, titles(st), info(st) -> { id: [title, product, cut, holds, comm] },
    cap(st, id), intro(st), mode(st), legend (html), sum / sumTitle (selectors of the summary table and its heading) */
 function stepCanvas(cfg) {
   const P = cfg.p, wrap = $(`#${P}-wrap`), st = cfg.st, ORDER = cfg.order, LAB = cfg.lab || ['Matrix product', 'Which dimension is cut', 'One GPU holds', 'Communication'];
@@ -252,7 +252,7 @@ function stepCanvas(cfg) {
   }
   // a stage that runs through every GPU row is zoomed to the chosen GPU's row when one is picked under Show
   const focus = () => {
-    let b = boxes[st.sel]; if (!b) return;
+    let b = (geom.focus && geom.focus[st.sel]) || boxes[st.sel]; if (!b) return;   // draw() may return a zoom region per stage
     if (geom.lanes && st.gpu >= 0 && (geom.laneStages || []).includes(st.sel)) { const [y0, y1] = geom.lanes[st.gpu]; b = [b[0], b[1], y0, y1]; }
     C.fly({ x: b[0] - 16, y: b[2] - 16, w: b[1] - b[0] + 32, h: b[3] - b[2] + 32 });
   };

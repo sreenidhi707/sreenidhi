@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pipeline parallel, drawn as matrices</title>
+<meta name="description" content="How pipeline parallelism splits a transformer across 4 GPUs: whole layers per GPU, point-to-point sends of the activations, the pipeline bubble, micro-batches, decode with batches in flight, and the GPipe, 1F1B, interleaved and split-backward training schedules. Compared with tensor parallel.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="../context-parallel/style.css?v=2">
+<link rel="stylesheet" href="../sharding-kit/sharding.css?v=1">
+<style>
+  .gpu { transition: border-color .2s, opacity .2s; cursor: default; }
+  .gpu .talk { font-size: 11px; line-height: 1.4; margin-top: 6px; color: var(--ink); }
+  .tl-box { transition: opacity .15s; }
+  .legend i.hatch { background: repeating-linear-gradient(135deg, var(--neutral-s) 0 2px, var(--empty-f) 2px 5px); }
+  .legend i.fw { background: color-mix(in srgb, var(--ink) 22%, var(--panel)); border: 1px solid var(--ink); }
+  .legend i.wg { background: repeating-linear-gradient(135deg, var(--ink) 0 2px, var(--panel) 2px 5px); border: 1px solid var(--ink); }
+  .ctl.hide { display: none; }
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="home" href="../" title="All diagrams">←</a>
+  <div class="brand"><b>Pipeline parallel, drawn as matrices</b><span>Sharding strategies, part 4 · an 8-layer model on 4 GPUs</span></div>
+  <button class="icon-btn" id="theme" title="Toggle light / dark" aria-label="Toggle theme">◐</button>
+</header>
+
+<div class="wrap">
+<nav class="toc" id="toc">
+  <a href="#cut">1 · What pipeline parallel cuts</a>
+  <a href="#model">2 · The whole model on 4 GPUs</a>
+  <a href="#bubble">3 · The bubble, and micro-batches</a>
+  <a href="#train">4 · Training schedules</a>
+  <a href="#vs-tp">5 · PP or TP?</a>
+  <a href="#recap">6 · Recap</a>
+</nav>
+
+<main>
+<section class="hero">
+  <div class="kicker">Sharding explainer · pipeline parallel</div>
+  <h1>Pipeline parallel: give each GPU whole layers, and pass the activations down the line</h1>
+  <p class="lede">Tensor parallel (<a href="../tensor-parallel/">part 1</a>) cuts every weight matrix. Pipeline parallel (PP) leaves every matrix whole and cuts the model <em>between</em> layers instead. GPU 0 runs the first layers and hands its output to GPU 1, and so on down the line. Each hand-off is small, one <code>T × 512</code> matrix per cut. The cost is time: while one GPU works the others wait, unless the batch is split into micro-batches that follow each other down the pipe.</p>
+  <div class="callout plain"><b>The example used throughout</b><p>A small model of <b>8 layers</b>, each the layer from part 1: multi-head attention with hidden size <code>d = 512</code> and 8 heads of 64, then a feed-forward block of width 2048. Before the layers sits an embedding table and after them an LM head, for a vocabulary of 8,192. The model runs on <b>4 GPUs</b>, 2 layers each. <code>T</code> tokens go through together; 8 are drawn. Weights are written <code>[in × out]</code> and applied as <code>y = x · W</code>.</p></div>
+  <div class="callout plain"><b>How to read every picture</b><p>Each product <code>Y = X · W</code> is drawn with the <b>input on the left</b>, the <b>weight on top</b> and the <b>output in the middle</b>, where they meet. Rows are tokens. The <b style="color:var(--k)">purple</b> edges mark the dimension that is summed away. Colour says which GPU holds a piece. In the timelines, time runs left to right with one row per GPU.</p></div>
+  <div class="qa"><b>PP in four lines</b>
+    <ol>
+      <li>The cut falls <b>between layers</b>. Each GPU holds whole layers (2 of 8 here), so every matrix product is exactly what it would be on one GPU. Nothing is a partial sum.</li>
+      <li>The only thing that crosses a cut is the residual stream <code>x</code>, <code>T × 512</code>, sent <b>point-to-point</b> to the next GPU (and its gradient back, in training).</li>
+      <li>One batch keeps one GPU busy at a time. Split it into <code>m</code> micro-batches and the GPUs work on different ones at once. The idle time left over, the <b>bubble</b>, is <code>(p − 1) / (m + p − 1)</code> of the run.</li>
+      <li>Training adds a backward pass and the activations it needs. The schedules (GPipe, 1F1B, interleaved, split backward) trade that idle time against memory.</li>
+    </ol>
+  </div>
+</section>
+
+<!-- 1 -->
+<section id="cut">
+<h2><span class="n">01</span>What pipeline parallel cuts</h2>
+<p>Here are the model's 48 weight matrices: 6 per layer, at their true shapes. Under TP 4 and under PP 4 each GPU holds the same quarter of them, 6.3M of the 25.2M numbers. The difference is the <b>axis</b> of the cut. TP cuts the rows or columns inside every matrix. PP cuts the stack of layers and leaves each matrix whole.</p>
+<p>Hover over (or tap) a matrix to see which GPU holds which part of it.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Interactive</span><b>The 8 layers' weights, dealt out to 4 GPUs</b></div>
+  <div class="controls"><span class="ctl">Sharding <span id="pm-mode"></span></span></div>
+  <div id="pm-svg"></div>
+  <div class="gpus" id="pm-gpus"></div>
+  <div class="note" id="pm-note"></div>
+</div>
+<p>Because the cut never goes through a matrix, no GPU ever holds a partial sum, and nothing has to be added up across GPUs. In part 1, every row cut needed an all-reduce over all 4 GPUs. Here a GPU only ever talks to its neighbour, once per cut.</p>
+</section>
+
+<!-- 2 -->
+<section id="model">
+<h2><span class="n">02</span>The whole model on 4 GPUs</h2>
+<p>Here is one forward pass of the whole model on one surface. Each row is one GPU and its two layers, drawn product by product, with nothing cut. At the right edge of a row, the activations wrap down to the next GPU, like a line of text. Walk through it with <b>Next step</b>, or click any stage.</p>
+<p>Watch the other rows while one GPU works: they fade out because they have nothing to do. A single batch keeps one GPU busy at a time.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Canvas</span><b>An 8-layer model, T tokens, 4 GPUs, 2 layers each</b></div>
+  <div class="gv-wrap" id="pc-wrap"></div>
+</div>
+<h3>Every step in one table: <span id="pc-sum-t"></span></h3>
+<div class="tbl-wrap"><table class="gv-sum" id="pc-sum"></table></div>
+<div class="callout infer"><b>Details that are easy to get wrong</b>
+  <p><b>What crosses the cut</b> is the residual stream <code>x</code>, <code>T × 512</code>, and nothing else: no weights and no KV cache. In bf16 that is 1 KB per token.</p>
+  <p><b>The KV cache stays with its layer.</b> GPU <em>g</em> keeps K and V of its own 2 layers, for all 8 heads and every token. In part 1 the cache was cut by heads; here it is cut by layers. Either way it is a quarter per GPU.</p>
+  <p><b>The ends are heavier.</b> The embedding table rides with the first stage and the LM head with the last. The LM head costs 4.2M multiply-adds per token, two-thirds of what a GPU's 2 layers cost (6.3M), so GPU 3 takes 1.67 times as long as the others. Real models show the same effect: in Llama 3 8B the output matrix is as big as about 2.4 layers. Frameworks therefore let the first and last stages take fewer layers.</p>
+  <p><b>Training</b> runs the rows in reverse as well: GPU 3 starts the backward pass, and the gradient of <code>x</code>, also <code>T × 512</code>, travels from GPU <em>g</em>+1 back to GPU <em>g</em>. Weight gradients never leave the GPU that holds the weights.</p>
+</div>
+</section>
+
+<!-- 3 -->
+<section id="bubble">
+<h2><span class="n">03</span>The bubble, and how micro-batches fill it</h2>
+<p>With one batch, the pipeline in section 2 is a relay with one runner at a time. Split the batch into <code>m</code> micro-batches and let them follow each other: while GPU 1 works on micro-batch 1, GPU 0 starts micro-batch 2. In the chart, each box is one GPU running one micro-batch through its 2 layers. The hatched gaps are the <b>bubble</b>, time when a GPU has nothing to do: the pipeline filling up at the start and draining at the end.</p>
+<div class="eq">bubble = (p − 1) / (m + p − 1)          p = 4 GPUs, m micro-batches, equal stages
+m = 1: 75 %     m = 4: 43 %     m = 16: 16 %     GPipe's rule of thumb: m ≥ 4p</div>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Simulation</span><b>Forward passes on 4 GPUs (inference)</b></div>
+  <div class="controls">
+    <span class="ctl">Workload <span id="bb-work"></span></span>
+    <span class="ctl" id="bb-m-c">Micro-batches m <span id="bb-m"></span></span>
+    <span class="ctl hide" id="bb-b-c">Request batches in flight <span id="bb-b"></span></span>
+    <span class="ctl">Stage times <span id="bb-slow"></span></span>
+    <button class="btn" id="bb-play">▶ Play</button>
+  </div>
+  <div class="legend" id="bb-leg"></div>
+  <div id="bb-svg"></div>
+  <div class="stats" id="bb-stats"></div>
+  <div class="note" id="bb-note"></div>
+</div>
+<p><b>Prefill</b> splits easily. Different requests can go into different micro-batches, and even one long prompt can be cut into chunks. Chunk 2 needs chunk 1's keys and values on every stage, and chunk 1 always gets to each stage first.</p>
+<p><b>Decode</b> is harder. Token <em>t</em>+1 of a request cannot start until token <em>t</em> has come out of GPU 3 and been sampled, so one batch of requests can only ever keep one GPU busy. The fix is to keep <code>p</code> batches of requests in flight, each one stage behind the next. Each GPU then holds the KV cache of its 2 layers for all of them, which is the memory the 4 GPUs bring. One thing does not improve: a request still waits for all 4 stages for every token. PP raises throughput, not per-token latency. TP is what shortens that.</p>
+</section>
+
+<!-- 4 -->
+<section id="train">
+<h2><span class="n">04</span>Training: where the backward pass goes</h2>
+<p>In training, every micro-batch also goes backwards, from GPU 3 to GPU 0, and the backward pass needs the activations that the forward pass saved. A backward step costs about twice a forward step, because it computes gradients for both the inputs and the weights. So the chart uses <code>F = 1</code> and <code>B = 2</code>. The schedules differ only in the order in which each GPU runs its boxes:</p>
+<ul>
+  <li><b>GPipe</b>: all forwards, then all backwards. It is simple, but at the turn every GPU holds the activations of all <code>m</code> micro-batches.</li>
+  <li><b>1F1B</b>: after a short warm-up, each GPU alternates one forward and one backward. It takes the same total time as GPipe, but GPU <em>g</em> never holds more than <code>p − g</code> micro-batches.</li>
+  <li><b>Interleaved 1F1B</b>: each GPU holds 2 chunks of one layer each (GPU <em>g</em> has layers <em>g</em>+1 and <em>g</em>+5). A micro-batch goes round the 4 GPUs twice, and the pipeline fills in half the time, so the bubble shrinks by the number of chunks, <code>v = 2</code>. The price is twice as many sends.</li>
+  <li><b>Split backward</b> (the zero-bubble idea): B is split into <b>B</b>, the gradient for the input, which the previous GPU is waiting for, and <b>W</b>, the gradient for the weights, which nothing waits for. A W can wait for a gap. Allow a GPU to hold a few more micro-batches and the W boxes fill more of the bubble.</li>
+</ul>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Simulation</span><b>One training step: m micro-batches through 4 GPUs and back</b></div>
+  <div class="controls">
+    <span class="ctl">Schedule <span id="tr-kind"></span></span>
+    <span class="ctl">Micro-batches m <span id="tr-m"></span></span>
+    <span class="ctl hide" id="tr-x-c">Extra memory <span id="tr-x"></span></span>
+    <button class="btn" id="tr-play">▶ Play</button>
+  </div>
+  <div class="legend" id="tr-leg"></div>
+  <div id="tr-svg"></div>
+  <div class="stats" id="tr-stats"></div>
+  <p class="chart-t">Most activations each GPU holds at once</p><p class="chart-s">In micro-batches' worth of the activations of its own layers. This is what limits <code>m</code> under GPipe.</p>
+  <div class="bars" id="tr-mem"></div>
+  <div class="note" id="tr-note"></div>
+</div>
+<p>All of these are <b>flushed</b> schedules: every micro-batch finishes its backward pass before the optimizer updates the weights, so the result is the same as training on the whole batch at once. PipeDream's original schedule skipped the flush and kept several versions of the weights instead. DeepSeek-V3's <b>DualPipe</b> goes further: it feeds micro-batches in from both ends of the pipeline at once and hides the communication of one chunk behind the computation of another, at the cost of keeping two copies of the weights.</p>
+</section>
+
+<!-- 5 -->
+<section id="vs-tp">
+<h2><span class="n">05</span>PP or TP?</h2>
+<p>Both give each GPU a quarter of the weights and a quarter of the KV cache. They differ in what the GPUs say to each other, and when.</p>
+<div class="fig">
+  <div class="fig-h"><span class="kind">Calculated</span><b>One forward pass through the 8 layers, per GPU</b></div>
+  <div class="controls"><label class="ctl">Tokens in the pass, T <select id="vt-t"><option value="1">1 (one decode step)</option><option value="256">256</option><option value="2048" selected>2,048</option><option value="16384">16,384</option></select></label></div>
+  <div class="tbl-wrap"><table id="vt-tbl"></table></div>
+  <p class="chart-t">Numbers the busiest GPU sends in one forward pass</p><p class="chart-s">Ring all-reduces for TP (2 per layer); point-to-point sends for PP. The 8 layers only; embedding and LM head not counted.</p>
+  <div class="bars" id="vt-bars"></div>
+</div>
+<p><b>Both, at scale.</b> The two are usually combined. TP stays inside one server, where every GPU has fast links to every other, because it talks inside every layer. PP spans servers, because it only hands one matrix to one neighbour per cut and can live with a slower network. Serving engines such as vLLM suggest exactly this for models that need several servers: tensor parallel across the GPUs of a server, pipeline parallel across servers. Training adds data parallel copies on top, which is the "3D parallelism" of Megatron-LM. DeepSeek-V3 was trained with 16-way pipeline parallelism, using DualPipe, alongside expert parallelism for its MoE layers (<a href="../expert-parallel/">part 2</a>).</p>
+</section>
+
+<!-- 6 -->
+<section id="recap">
+<h2><span class="n">06</span>Recap</h2>
+<div class="tbl-wrap"><table>
+  <tr><th>Item</th><th>How PP 4 places it</th><th>One GPU holds</th><th>Communication</th></tr>
+  <tr><td>Layer weights</td><td>Layer axis: 8 → 4 × 2, matrices whole</td><td class="mono">2 layers, 6.3M numbers</td><td>None</td></tr>
+  <tr><td>Residual stream x</td><td>Passed along</td><td class="mono">T × 512 at a time</td><td><b>Send</b> T × 512 to the next GPU, once per cut</td></tr>
+  <tr><td>KV cache</td><td>With its layer</td><td class="mono">2 layers, all 8 heads</td><td>None</td></tr>
+  <tr><td>Embedding / LM head</td><td>First / last stage</td><td class="mono">GPU 0: E; GPU 3: W_head</td><td>Decode: next token ids back to GPU 0</td></tr>
+  <tr><td>Training gradients</td><td>Backward through the same stages</td><td class="mono">activations of up to m (GPipe) or p − g (1F1B) micro-batches</td><td><b>Send</b> dx, T × 512, to the previous GPU</td></tr>
+  <tr><td>Idle time</td><td>Pipeline fill and drain</td><td colspan="2">(p − 1)/(m + p − 1) for GPipe and 1F1B; about half that interleaved with 2 chunks; less again with split backward</td></tr>
+</table></div>
+<p><b>Sources.</b> Huang et al., <a href="https://arxiv.org/abs/1811.06965">GPipe</a> (2019): micro-batches and the bubble. Narayanan et al., <a href="https://arxiv.org/abs/1806.03377">PipeDream</a> (2019): the 1F1B order. Narayanan et al., <a href="https://arxiv.org/abs/2104.04473">Efficient Large-Scale Language Model Training on GPU Clusters Using Megatron-LM</a> (2021): flushed 1F1B, the interleaved schedule, and combining TP, PP and data parallel. Qi et al., <a href="https://arxiv.org/abs/2401.10241">Zero Bubble Pipeline Parallelism</a> (2023): splitting the backward pass into B and W. <a href="https://arxiv.org/abs/2412.19437">DeepSeek-V3 technical report</a>, section 3.2: DualPipe.</p>
+<p><b>Not measured.</b> The timelines are a simulation with idealised step times (forward 1, backward 2, sends free). Everything else is arithmetic on the small example model.</p>
+<footer>Part of the <a href="../">LLM architecture diagrams</a> collection. Sharding strategies: part 1, <a href="../tensor-parallel/">tensor parallel</a>; part 2, <a href="../expert-parallel/">expert parallel</a>; part 3, <a href="../tensor-expert-parallel/">TEP</a>.</footer>
+</section>
+</main>
+</div>
+<script src="../sharding-kit/mx.js?v=1"></script>
+<script src="../sharding-kit/blocks.js?v=2"></script>
+<script src="sched.js?v=2"></script>
+<script src="app.js?v=7"></script>
+</body>
+</html>

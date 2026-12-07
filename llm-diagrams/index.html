@@ -96,6 +96,12 @@
       <div class="tags"><span class="tag">TEP</span><span class="tag">DEP</span><span class="tag">all-reduce</span><span class="tag">sparse partial sums</span></div>
       <div class="go">Open the explainer →</div>
     </a>
+    <a class="card" href="pipeline-parallel/">
+      <h2>Pipeline parallel, drawn as matrices</h2>
+      <p>Sharding strategies, part 4. An 8-layer model on 4 GPUs: whole layers per GPU, point-to-point hand-offs, the bubble and micro-batches, decode with batches in flight, and the GPipe, 1F1B, interleaved and split-backward schedules. Compared with TP.</p>
+      <div class="tags"><span class="tag">PP</span><span class="tag">bubble</span><span class="tag">1F1B</span><span class="tag">interleaved</span><span class="tag">zero bubble</span></div>
+      <div class="go">Open the explainer →</div>
+    </a>
     <a class="card" href="kimi-k2/">
       <h2>Kimi K2</h2>
       <p>1T-parameter MoE on the DeepSeek-V3 skeleton, with half the attention heads, 384 experts, one dense layer and no group-limited routing; plus what changes in the INT4 Thinking checkpoint.</p>
