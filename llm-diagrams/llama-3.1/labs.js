@@ -389,7 +389,7 @@
       </div>
       <div class="card">
         <h2>Why decode is memory-bound, and how batching helps</h2>
-        <p class="sub">FLOPs per byte of one decode step against the batch size, at the current context L. Every step must read all the weights once, whatever B is, so batching B sequences multiplies the useful work per weight byte by B. The KV cache does not share like that: each sequence reads its own, at a fixed ${2 * C.groups} FLOPs per byte or so (2 per query head sharing a KV row). Long contexts therefore cap what batching can buy.</p>
+        <p class="sub">FLOPs per byte of one decode step against the batch size, at the current context L. Every step must read all the weights once, whatever B is, so batching B sequences multiplies the useful work per weight byte by B. The KV cache does not share like that: each sequence reads its own, at about ${C.groups} FLOPs per byte: every 2-byte cache value is used by the ${C.groups} query heads that share its KV head, at 2 FLOPs each. Long contexts therefore cap what batching can buy.</p>
         <svg class="chart" id="mm-ai" viewBox="0 0 900 320"></svg>
       </div>
       <div class="card">

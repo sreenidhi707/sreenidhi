@@ -72,6 +72,12 @@
       <div class="tags"><span class="tag">dense</span><span class="tag">GQA · 8 KV heads</span><span class="tag">RoPE scaling</span><span class="tag">SwiGLU</span><span class="tag">8B / 70B / 405B</span></div>
       <div class="go">Open the explorer →</div>
     </a>
+    <a class="card" href="gemma-4-31b/">
+      <h2>Gemma 4 31B</h2>
+      <p>Dense, with two kinds of attention: 50 layers see only the last 1,024 tokens, 10 global layers see everything with one projection for keys and values and RoPE on a quarter of each head. Thanks to the window, one 80 GB GPU holds the weights plus a 200K-token cache; without it, about 20K.</p>
+      <div class="tags"><span class="tag">dense</span><span class="tag">sliding window 5 : 1</span><span class="tag">K = V</span><span class="tag">p-RoPE</span><span class="tag">QK-norm</span><span class="tag">GeGLU</span></div>
+      <div class="go">Open the explorer →</div>
+    </a>
     <a class="card" href="context-parallel/">
       <h2>Context parallel vs sequence parallel</h2>
       <p>Explainer: sharding the token axis. Sequence parallel, context parallel, and ATOM's prefill (PCP) and decode (DCP) context parallel, with simulations and projections.</p>

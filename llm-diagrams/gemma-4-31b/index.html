@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gemma 4 31B Inference Explorer</title>
+<meta name="description" content="Interactive, animated block diagrams of Gemma 4 31B inference: 50 sliding-window and 10 global attention layers, shared key/value projection, proportional RoPE, QK-norm, sandwich norms, GeGLU MLP, tensor and weight shapes, FLOPs and KV cache memory.">
+<meta property="og:title" content="Gemma 4 31B Inference Explorer">
+<meta property="og:description" content="Every GEMM, both attention layer types, the K = V projection, p-RoPE, tensor shapes, FLOPs and the KV cache of Gemma 4 31B, animated.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='3' width='5' height='26' rx='2' fill='%232563eb'/%3E%3Crect x='10' y='3' width='5' height='26' rx='2' fill='%232563eb'/%3E%3Crect x='17' y='3' width='5' height='26' rx='2' fill='%232563eb'/%3E%3Crect x='24' y='3' width='5' height='26' rx='2' fill='%23f0590e'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css?v=1">
+<script>
+  try { var t = localStorage.getItem('gm4-theme'); if (t) document.documentElement.setAttribute('data-theme', t); } catch (e) {}
+</script>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <a class="home" href="../" title="All models" aria-label="All models">←</a>
+    <div class="brand"><b>Gemma 4 31B</b><span>dense decoder, sliding + global attention</span></div>
+    <nav class="tabs" id="tabs" role="tablist" aria-label="Views">
+      <button data-tab="overview" role="tab">Model</button>
+      <button data-tab="sliding" role="tab">Sliding-window layer</button>
+      <button data-tab="global" role="tab">Global layer</button>
+      <button data-tab="attention" role="tab">Attention lab</button>
+      <button data-tab="memory" role="tab">Compute &amp; memory</button>
+      <button data-tab="params" role="tab">Parameters</button>
+      <button data-tab="guide" role="tab">Guide</button>
+    </nav>
+    <button class="icon-btn" id="theme" title="Toggle light / dark" aria-label="Toggle light or dark theme">◐</button>
+  </header>
+
+  <div class="toolbar" id="toolbar">
+    <div class="ctl"><span class="tlab">Phase</span>
+      <div class="seg" id="mode"><button data-v="decode">Decode</button><button data-v="prefill">Prefill</button></div></div>
+    <div class="ctl"><label for="inB">Batch B</label><input id="inB" type="number" min="1" max="4096" step="1" value="1"></div>
+    <div class="ctl"><label for="inL" id="lblL">Context L</label>
+      <input id="rngL" type="range" min="0" max="1000" step="1" aria-label="Context length slider">
+      <input id="inL" type="number" min="1" max="262144" step="1" value="32768"></div>
+    <div class="ctl"><span class="derived" id="derived"></span></div>
+    <div class="ctl diag-only"><span class="tlab">Shapes</span>
+      <div class="seg" id="shapes"><button data-v="sym">Symbols</button><button data-v="num">Numbers</button></div></div>
+    <div class="ctl diag-only"><label class="chk"><input type="checkbox" id="flow" checked> animate data flow</label></div>
+    <div class="tb-right diag-only"><button class="btn primary" id="play">▶ Walk through</button></div>
+  </div>
+
+  <main>
+    <section class="view diagram" id="view-diagram">
+      <div class="viewport" id="viewport" tabindex="-1">
+        <div class="stage" id="stage"></div>
+        <details class="legend" id="legend" open>
+          <summary>Legend</summary>
+          <div class="lg">
+            <div class="row"><span class="sw cat-gemm"></span>weight GEMM (bf16)</div>
+            <div class="row"><span class="sw cat-g16"></span>embedding lookup, tied LM head</div>
+            <div class="row"><span class="sw cat-mm"></span>activation × activation</div>
+            <div class="row"><span class="sw cat-op"></span>norm, RoPE, mask, reshape, elementwise</div>
+            <div class="row"><span class="sw cat-mem"></span>KV cache</div>
+            <div class="row"><span class="sw cat-route"></span>sampling</div>
+            <div class="hint">B batch · S tokens this step · L context · W = min(L, 1024) keys in a sliding window · T = B·S. Weights are [in × out]: y = x · W. Drag to pan, wheel to scroll, Ctrl + wheel or pinch to zoom. Click a block for details.</div>
+          </div>
+        </details>
+        <div class="zoombar">
+          <button id="zin" title="Zoom in" aria-label="Zoom in">+</button>
+          <button id="zout" title="Zoom out" aria-label="Zoom out">−</button>
+          <button id="zfit" title="Fit width" aria-label="Fit to width">⤢</button>
+        </div>
+        <div class="walk" id="walk" role="region" aria-label="Walkthrough">
+          <div class="walk-top">
+            <button class="btn small" id="wprev" title="Previous step (←)">◀</button>
+            <button class="btn small" id="wplay" title="Play / pause (space)">❚❚</button>
+            <button class="btn small" id="wnext" title="Next step (→)">▶</button>
+            <span class="num" id="wnum"></span>
+            <span class="ttl" id="wttl"></span>
+            <select id="wspeed" title="Speed" aria-label="Speed">
+              <option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
+            </select>
+            <label class="chk" title="Keep the current step in view"><input type="checkbox" id="wfollow" checked> follow</label>
+            <button class="btn small" id="wclose" title="Close (Esc)">✕</button>
+          </div>
+          <div class="walk-text" id="wtext"></div>
+          <div class="walk-meta" id="wmeta"></div>
+          <div class="walk-prog"><i id="wprog"></i></div>
+        </div>
+      </div>
+      <aside class="panel" id="panel" aria-live="polite"></aside>
+    </section>
+
+    <section class="view lab-view" id="view-attention" hidden></section>
+    <section class="view lab-view" id="view-memory" hidden></section>
+    <section class="view lab-view" id="view-params" hidden></section>
+
+    <section class="view lab-view guide" id="view-guide" hidden>
+      <div class="lab">
+        <h1>How to read these diagrams</h1>
+        <p class="lede">This explorer redraws the inference forward pass of Gemma 4 31B block by block. Every weight matrix, matrix multiplication, cache access and elementwise step is a box; every arrow carries the shape of the tensor that flows along it. The two layer types have a tab each.</p>
+
+        <div class="card">
+          <h2>The model in one paragraph</h2>
+          <p>Gemma 4 31B is Google DeepMind’s largest dense Gemma 4 model (2026): 60 decoder layers of width 5,376, a 21,504-wide GeGLU MLP in every layer, a 262,144-token vocabulary with tied embeddings, and a 262,144-token context. Its attention comes in two kinds, in a fixed 5 : 1 pattern. Fifty <b>sliding-window</b> layers attend to the last 1,024 tokens with 16 key/value heads of 256 dims and full RoPE. Ten <b>global</b> layers (5, 11, … 59, so the last layer is always global) attend to the whole context with 4 key/value heads of 512 dims; their single key projection also supplies the values, and only a quarter of each head is rotated (proportional RoPE). Both kinds use QK-norm instead of a 1/√d scale. Every sub-block is wrapped in a pre-norm and a post-norm, and each layer ends by scaling the residual stream by a stored scalar. Next to Llama 3.1 it shows how far a dense design can cut its cache without changing the MLP at all.</p>
+        </div>
+
+        <div class="card">
+          <h2>Tabs</h2>
+          <ul>
+            <li><b>Model</b>: embedding, the repeating block of five sliding-window layers and one global layer, the tied LM head with its logit soft-cap, the decode loop and the KV cache.</li>
+            <li><b>Sliding-window layer</b>: one of the 50 layers that attend to the last 1,024 tokens.</li>
+            <li><b>Global layer</b>: one of the 10 layers that attend to everything, with the shared key/value projection.</li>
+            <li><b>Attention lab</b>: which keys each query sees and what stays in the cache, the cache of all 60 layers as the context grows, the two head layouts, and the RoPE frequencies of both layer types.</li>
+            <li><b>Compute &amp; memory</b>: KV cache against context compared with the same model without the window, an all-global model and Llama 3.1; how many sequences fit on one GPU; FLOPs per token; batching; a per-operation cost table for either layer type.</li>
+            <li><b>Parameters</b>: where the 30.7B parameters live, and the 60 layer scalars.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2>Notation</h2>
+          <ul>
+            <li><b>B</b> batch size (sequences processed together).</li>
+            <li><b>S</b> tokens processed in this forward step. Prefill: S is the prompt length. Decode: S = 1.</li>
+            <li><b>L</b> context length: tokens already cached plus S. Global layers attend over L keys.</li>
+            <li><b>W</b> = min(L, 1,024): the keys one query sees in a sliding-window layer, and the rows its cache holds.</li>
+            <li><b>T</b> = B·S, the number of rows in every token-wise GEMM.</li>
+            <li>Weights are written <b>[in × out]</b> and applied as a plain GEMM, y = x · W: T rows of activations times an [in × out] matrix give T rows of outputs. PyTorch and the checkpoint store the transpose, [out × in]; the side panel shows that stored shape next to each tensor name.</li>
+            <li>Names in the side panel are the Hugging Face <code>transformers</code> classes (<code>modeling_gemma4.py</code>) and the tensor names in the checkpoint, where <code>{i}</code> is the layer index. The text decoder sits under <code>model.language_model</code> because the checkpoint is the multimodal <code>Gemma4ForConditionalGeneration</code>.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2>Colours</h2>
+          <div class="legend-grid">
+            <div class="row"><span class="sw cat-gemm"></span>weight GEMM (bf16 weights)</div>
+            <div class="row"><span class="sw cat-g16"></span>embedding lookup and tied LM head</div>
+            <div class="row"><span class="sw cat-mm"></span>activation × activation (attention)</div>
+            <div class="row"><span class="sw cat-op"></span>norm, RoPE, mask, reshape, elementwise</div>
+            <div class="row"><span class="sw cat-mem"></span>KV cache (persistent memory)</div>
+            <div class="row"><span class="sw cat-route"></span>sampling</div>
+            <div class="row"><span class="sw cat-stack"></span>a stack of layers</div>
+            <div class="row"><span class="sw" style="background:var(--blue);border-color:var(--blue)"></span>labs: sliding-window layers</div>
+            <div class="row"><span class="sw" style="background:var(--accent);border-color:var(--accent)"></span>labs: global layers</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>What is verified and what is inferred</h2>
+          <p>Every dimension, layer index, tensor name and shape on this page was read from the checkpoint’s <code>config.json</code> and safetensors headers, and every operation and its order from the transformers code; the totals match the checkpoint to the parameter (30,697,345,340 in the text decoder). The 60 layer scalars were read from the weights themselves. Three statements are my own reading and are marked as such where they appear: why p-RoPE leaves three quarters of each global head unrotated, what the layer scalar does given the norms around it, and that an engine could cache only V in global layers and rebuild K from it. That transformers and vLLM store K and V separately is verified from their code.</p>
+        </div>
+
+        <div class="card">
+          <h2>Precision</h2>
+          <p>The released weights are bf16, and the diagrams show them that way. RMSNorm and softmax run in fp32. The KV cache is bf16 by default in transformers and vLLM; engines can quantize it, which would scale every cache number here by the same factor.</p>
+        </div>
+
+        <div class="card">
+          <h2>Costs and the roofline</h2>
+          <p>The side panel reports FLOPs (one multiply-add = 2 FLOPs), weight bytes read and activation bytes moved for one layer at the toolbar settings. Attention costs count only what a kernel computes: the band of at most 1,024 keys per query in sliding layers, the causal triangle in global layers. The roofline bar compares arithmetic intensity (FLOPs per byte) with the ridge point of one H100 (989 TFLOPS dense bf16, 3.35 TB/s HBM): left of the ridge an operation is limited by memory bandwidth, right of it by compute. These are idealized single-device numbers.</p>
+        </div>
+
+        <div class="card">
+          <h2>Keyboard</h2>
+          <p><span class="kbd">←</span> <span class="kbd">→</span> previous / next walkthrough step · <span class="kbd">Space</span> play or pause · <span class="kbd">Esc</span> close the walkthrough · <span class="kbd">F</span> fit to width · <span class="kbd">+</span> <span class="kbd">−</span> zoom · <span class="kbd">1</span>–<span class="kbd">7</span> switch tabs.</p>
+          <p class="muted small">The address bar keeps the tab, block and settings, so a copied link opens the same view.</p>
+        </div>
+
+        <div class="card">
+          <h2>Sources</h2>
+          <ul>
+            <li><a href="https://huggingface.co/google/gemma-4-31B-it" target="_blank" rel="noopener">google/gemma-4-31B-it</a> on Hugging Face: <code>config.json</code> (text_config), <code>generation_config.json</code>, <code>model.safetensors.index.json</code> and the headers of both safetensors shards (tensor names, shapes and dtypes; the layer_scalar values), and the model card.</li>
+            <li>Hugging Face transformers: <a href="https://github.com/huggingface/transformers/blob/main/src/transformers/models/gemma4/modeling_gemma4.py" target="_blank" rel="noopener">modeling_gemma4.py</a> (the forward pass whose names appear in the panel), <a href="https://github.com/huggingface/transformers/blob/main/src/transformers/models/gemma4/configuration_gemma4.py" target="_blank" rel="noopener">configuration_gemma4.py</a> (per-layer head dims and KV heads, the forced global last layer), <a href="https://github.com/huggingface/transformers/blob/main/src/transformers/modeling_rope_utils.py" target="_blank" rel="noopener">modeling_rope_utils.py</a> (<code>_compute_proportional_rope_parameters</code>), <code>cache_utils.py</code> and <code>masking_utils.py</code> (the sliding-window cache and mask).</li>
+            <li>vLLM: <a href="https://github.com/vllm-project/vllm/blob/main/vllm/model_executor/models/gemma4.py" target="_blank" rel="noopener">gemma4.py</a> (the K = V projection loaded into both slots of a fused QKV GEMM; K and V cached separately).</li>
+            <li>Gemma Team, <a href="https://arxiv.org/abs/2607.02770" target="_blank" rel="noopener">Gemma 4 Technical Report</a> (arXiv 2607.02770).</li>
+          </ul>
+          <p class="muted small">Known simplifications: costs ignore tensor, pipeline and data parallelism and communication time; the roofline uses spec-sheet peaks; GPU-fit estimates ignore activation workspace; the vision encoder is described but not drawn; the labs use toy prompts, not the real checkpoint.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="tt" id="tt"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script src="model.js?v=2"></script>
+<script src="graph.js?v=2"></script>
+<script src="labs.js?v=3"></script>
+<script src="app.js?v=1"></script>
+</body>
+</html>
