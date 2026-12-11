@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Llama 3.1 Inference Explorer</title>
+<meta name="description" content="Interactive, animated block diagrams of Llama 3.1 inference (8B, 70B, 405B): grouped-query attention, RoPE frequency scaling, SwiGLU MLP, tensor and weight shapes, FLOPs and KV cache memory.">
+<meta property="og:title" content="Llama 3.1 Inference Explorer">
+<meta property="og:description" content="Every GEMM, grouped-query attention, the rescaled RoPE, the SwiGLU MLP, tensor shapes, FLOPs and KV cache of Llama 3.1 8B, 70B and 405B, animated.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='3' y='3' width='26' height='8' rx='2' fill='%235b9b52'/%3E%3Crect x='3' y='21' width='26' height='8' rx='2' fill='%235a82c4'/%3E%3Cpath d='M16 11v10' stroke='%23888' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css?v=1">
+<script>
+  try { var t = localStorage.getItem('ll31-theme'); if (t) document.documentElement.setAttribute('data-theme', t); } catch (e) {}
+</script>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <a class="home" href="../" title="All models" aria-label="All models">←</a>
+    <div class="brand"><b>Llama 3.1</b><span>dense decoder, block by block</span></div>
+    <div class="seg size" id="size" role="group" aria-label="Model size"><button data-v="8b">8B</button><button data-v="70b">70B</button><button data-v="405b">405B</button></div>
+    <nav class="tabs" id="tabs" role="tablist" aria-label="Views">
+      <button data-tab="overview" role="tab">Model</button>
+      <button data-tab="layer" role="tab">Decoder layer</button>
+      <button data-tab="attention" role="tab">Attention lab</button>
+      <button data-tab="sizes" role="tab">Sizes</button>
+      <button data-tab="memory" role="tab">Compute &amp; memory</button>
+      <button data-tab="params" role="tab">Parameters</button>
+      <button data-tab="guide" role="tab">Guide</button>
+    </nav>
+    <button class="icon-btn" id="theme" title="Toggle light / dark" aria-label="Toggle light or dark theme">◐</button>
+  </header>
+
+  <div class="toolbar" id="toolbar">
+    <div class="ctl"><span class="tlab">Phase</span>
+      <div class="seg" id="mode"><button data-v="decode">Decode</button><button data-v="prefill">Prefill</button></div></div>
+    <div class="ctl"><label for="inB">Batch B</label><input id="inB" type="number" min="1" max="4096" step="1" value="1"></div>
+    <div class="ctl"><label for="inL" id="lblL">Context L</label>
+      <input id="rngL" type="range" min="0" max="1000" step="1" aria-label="Context length slider">
+      <input id="inL" type="number" min="1" max="131072" step="1" value="4096"></div>
+    <div class="ctl"><span class="derived" id="derived"></span></div>
+    <div class="ctl diag-only"><span class="tlab">Shapes</span>
+      <div class="seg" id="shapes"><button data-v="sym">Symbols</button><button data-v="num">Numbers</button></div></div>
+    <div class="ctl diag-only"><label class="chk"><input type="checkbox" id="flow" checked> animate data flow</label></div>
+    <div class="tb-right diag-only"><button class="btn primary" id="play">▶ Walk through</button></div>
+  </div>
+
+  <main>
+    <section class="view diagram" id="view-diagram">
+      <div class="viewport" id="viewport" tabindex="-1">
+        <div class="stage" id="stage"></div>
+        <details class="legend" id="legend" open>
+          <summary>Legend</summary>
+          <div class="lg">
+            <div class="row"><span class="sw cat-gemm"></span>weight GEMM (bf16)</div>
+            <div class="row"><span class="sw cat-g16"></span>embedding lookup, LM head</div>
+            <div class="row"><span class="sw cat-mm"></span>activation × activation</div>
+            <div class="row"><span class="sw cat-op"></span>norm, RoPE, reshape, elementwise</div>
+            <div class="row"><span class="sw cat-mem"></span>KV cache</div>
+            <div class="row"><span class="sw cat-route"></span>sampling</div>
+            <div class="hint">B batch · S tokens this step · L context · T = B·S. Weights are [in × out]: y = x · W. Drag to pan, wheel to scroll, Ctrl + wheel or pinch to zoom. Click a block for details.</div>
+          </div>
+        </details>
+        <div class="zoombar">
+          <button id="zin" title="Zoom in" aria-label="Zoom in">+</button>
+          <button id="zout" title="Zoom out" aria-label="Zoom out">−</button>
+          <button id="zfit" title="Fit width" aria-label="Fit to width">⤢</button>
+        </div>
+        <div class="walk" id="walk" role="region" aria-label="Walkthrough">
+          <div class="walk-top">
+            <button class="btn small" id="wprev" title="Previous step (←)">◀</button>
+            <button class="btn small" id="wplay" title="Play / pause (space)">❚❚</button>
+            <button class="btn small" id="wnext" title="Next step (→)">▶</button>
+            <span class="num" id="wnum"></span>
+            <span class="ttl" id="wttl"></span>
+            <select id="wspeed" title="Speed" aria-label="Speed">
+              <option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
+            </select>
+            <label class="chk" title="Keep the current step in view"><input type="checkbox" id="wfollow" checked> follow</label>
+            <button class="btn small" id="wclose" title="Close (Esc)">✕</button>
+          </div>
+          <div class="walk-text" id="wtext"></div>
+          <div class="walk-meta" id="wmeta"></div>
+          <div class="walk-prog"><i id="wprog"></i></div>
+        </div>
+      </div>
+      <aside class="panel" id="panel" aria-live="polite"></aside>
+    </section>
+
+    <section class="view lab-view" id="view-attention" hidden></section>
+    <section class="view lab-view" id="view-sizes" hidden></section>
+    <section class="view lab-view" id="view-memory" hidden></section>
+    <section class="view lab-view" id="view-params" hidden></section>
+
+    <section class="view lab-view guide" id="view-guide" hidden>
+      <div class="lab">
+        <h1>How to read these diagrams</h1>
+        <p class="lede">This explorer redraws the inference forward pass of Llama 3.1 block by block. Every weight matrix, matrix multiplication, cache access and elementwise step is a box; every arrow carries the shape of the tensor that flows along it. Use the 8B / 70B / 405B switch at the top to change the model size: every number on the page follows.</p>
+
+        <div class="card">
+          <h2>The model in one paragraph</h2>
+          <p>Llama 3.1 is Meta’s July 2024 family of open-weight, dense, decoder-only transformers in three sizes: 8B, 70B and 405B parameters. All three use the same recipe: pre-norm RMSNorm, grouped-query self-attention with 8 key/value heads of 128 dims, rotary position embeddings with θ = 500,000 and a frequency rescaling that stretches the context from 8,192 to 131,072 tokens, and a SwiGLU MLP. There are no layer types, no experts and no biases: every layer is the same block, and every token uses every parameter. That makes it the natural baseline for the Mixture-of-Experts and hybrid models elsewhere on this site.</p>
+        </div>
+
+        <div class="card">
+          <h2>Tabs</h2>
+          <ul>
+            <li><b>Model</b>: embedding, the stack of identical decoder layers, the LM head, the decode loop and the KV cache.</li>
+            <li><b>Decoder layer</b>: one layer, with grouped-query attention on top and the SwiGLU MLP below.</li>
+            <li><b>Attention lab</b>: what each token leaves in the cache, prefill versus decode, how the query heads share 8 key/value heads, and the 64 RoPE frequencies before and after Llama 3.1’s rescaling.</li>
+            <li><b>Sizes</b>: the three models side by side: configuration, whether the weights fit on a server, how much room is left for the cache.</li>
+            <li><b>Compute &amp; memory</b>: KV cache, FLOPs per token, why decode is memory-bound and how batching helps, and a per-operation cost table for the current settings.</li>
+            <li><b>Parameters</b>: where the parameters live.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2>Notation</h2>
+          <ul>
+            <li><b>B</b> batch size (sequences processed together).</li>
+            <li><b>S</b> tokens processed in this forward step. Prefill: S is the prompt length. Decode: S = 1.</li>
+            <li><b>L</b> context length seen by attention: tokens already cached plus S. In prefill L = S, in decode L = past tokens + 1.</li>
+            <li><b>T</b> = B·S, the number of rows in every token-wise GEMM.</li>
+            <li>Weights are written <b>[in × out]</b> and applied as a plain GEMM, y = x · W: T rows of activations times an [in × out] matrix give T rows of outputs. PyTorch and the checkpoint store the transpose, [out × in]; the side panel shows that stored shape next to each tensor name.</li>
+            <li>Names in the side panel are the Hugging Face <code>transformers</code> classes (<code>modeling_llama.py</code>) and the tensor names in the checkpoint, where <code>{i}</code> is the layer index. Meta’s own code calls the MLP matrices w1 (gate), w3 (up) and w2 (down).</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2>Colours</h2>
+          <div class="legend-grid">
+            <div class="row"><span class="sw cat-gemm"></span>weight GEMM (bf16 weights)</div>
+            <div class="row"><span class="sw cat-g16"></span>embedding lookup and LM head</div>
+            <div class="row"><span class="sw cat-mm"></span>activation × activation (attention)</div>
+            <div class="row"><span class="sw cat-op"></span>norm, RoPE, reshape, elementwise</div>
+            <div class="row"><span class="sw cat-mem"></span>KV cache (persistent memory)</div>
+            <div class="row"><span class="sw cat-route"></span>sampling</div>
+            <div class="row"><span class="sw cat-stack"></span>a stack of layers</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Precision</h2>
+          <p>The released weights are bf16, and the diagrams show them that way. RMSNorm and softmax run in fp32. For the 405B model Meta also released an FP8 checkpoint (Llama-3.1-405B-Instruct-FP8): the gate, up and down matrices of layers 1–124 are stored in FP8 with one scale per output row, while attention, the embedding, the LM head and the first and last layer stay bf16. That brings the weights from 812 GB to about 487 GB, small enough for one server with eight 80 GB GPUs.</p>
+        </div>
+
+        <div class="card">
+          <h2>Costs and the roofline</h2>
+          <p>The side panel reports FLOPs (one multiply-add = 2 FLOPs), weight bytes read and activation bytes moved for one layer at the toolbar settings. Attention costs in prefill count only the unmasked causal triangle. The roofline bar compares arithmetic intensity (FLOPs per byte) with the ridge point of one H100 (989 TFLOPS dense bf16, 3.35 TB/s HBM): left of the ridge an operation is limited by memory bandwidth, right of it by compute. These are idealized single-device numbers; real deployments split the model over many GPUs.</p>
+        </div>
+
+        <div class="card">
+          <h2>Keyboard</h2>
+          <p><span class="kbd">←</span> <span class="kbd">→</span> previous / next walkthrough step · <span class="kbd">Space</span> play or pause · <span class="kbd">Esc</span> close the walkthrough · <span class="kbd">F</span> fit to width · <span class="kbd">+</span> <span class="kbd">−</span> zoom · <span class="kbd">1</span>–<span class="kbd">7</span> switch tabs.</p>
+          <p class="muted small">The address bar keeps the size, tab, block and settings, so a copied link opens the same view.</p>
+        </div>
+
+        <div class="card">
+          <h2>Sources</h2>
+          <ul>
+            <li><code>config.json</code> and <code>generation_config.json</code> of <a href="https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct" target="_blank" rel="noopener">Llama-3.1-8B</a>, <a href="https://huggingface.co/meta-llama/Llama-3.1-70B-Instruct" target="_blank" rel="noopener">70B</a> and <a href="https://huggingface.co/meta-llama/Llama-3.1-405B-Instruct" target="_blank" rel="noopener">405B-Instruct</a> on Hugging Face (read from public mirrors, since the meta-llama repositories are gated), and the tensor names in the safetensors index.</li>
+            <li>Hugging Face transformers: <a href="https://github.com/huggingface/transformers/blob/main/src/transformers/models/llama/modeling_llama.py" target="_blank" rel="noopener">modeling_llama.py</a> (the forward pass whose names appear in the panel) and <a href="https://github.com/huggingface/transformers/blob/main/src/transformers/modeling_rope_utils.py" target="_blank" rel="noopener">modeling_rope_utils.py</a> (<code>_compute_llama3_parameters</code>, the RoPE rescaling).</li>
+            <li>Meta’s <a href="https://github.com/meta-llama/llama-models/blob/main/models/llama3/quantization/loader.py" target="_blank" rel="noopener">llama-models</a> repository: the FP8 recipe (which layers and matrices are quantized, row-wise scales, activation-scale cap 1200).</li>
+            <li>Llama Team, <a href="https://arxiv.org/abs/2407.21783" target="_blank" rel="noopener">The Llama 3 Herd of Models</a> (arXiv 2407.21783).</li>
+          </ul>
+          <p class="muted small">Known simplifications: costs ignore tensor, pipeline and data parallelism and communication time; the roofline uses spec-sheet peaks; the labs use toy prompts, not the real checkpoint.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="tt" id="tt"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+<script src="model.js?v=1"></script>
+<script src="graph.js?v=2"></script>
+<script src="labs.js?v=2"></script>
+<script src="app.js?v=1"></script>
+</body>
+</html>
