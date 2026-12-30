@@ -49,7 +49,7 @@
         E('plus1', 'dot2', 'p ← p + a', { noArrow: true, lp: [900, yP + 52] }),
         E('dot2', 'ar2', '', {}),
         E('blk', 'ar2', 'blocks', { cls: 'res', f: [1, 0.5], t: [1, 0.5], pts: [[LANE_B, 57], [LANE_B, yAr2 + 42]], lp: [LANE_B, 600] }),
-        E('ar2', 'n2', 'h′ {{B,S,7168}}', { lp: [940, yAr2 + 105] }),
+        E('ar2', 'n2', 'h′ {{B,S,7168}}', { lp: [940, yAr2 + 97] }),
         E('dot2', 'plus2', 'p', { cls: 'res', f: [0, 0.5], t: [0, 0.5], pts: [[LANE_P, yP + 71], [LANE_P, yEnd + 18]], lp: [LANE_P, (yP + yEnd) / 2 + 200] }),
         E('plus2', 'xout', 'p ← p + m', { f: [0.5, 1], t: [0.5, 0], lp: [760, yEnd + 58] }),
         E('blk', 'bout', '', { cls: 'res', f: [1, 0.5], t: [1, 0.5], pts: [[LANE_B, 57], [LANE_B, yEnd + 97]] }),
@@ -112,11 +112,11 @@
       E('fa', 'fb', '{{B,S,128}}', { lp: [1186, 470] }),
       E('fb', 'alpha', ''),
       E('wb', 'beta', ''),
-      E('ql2', 'kern', 'q', { lp: [492, 676] }),
-      E('kl2', 'kern', 'k', { lp: [712, 676] }),
-      E('cv', 'kern', 'v {{B,S,96,128}}', { lp: [910, 626] }),
-      E('alpha', 'kern', 'α', { lp: [1150, 680] }),
-      E('beta', 'kern', 'β {{B,S,96}}', { lp: [1350, 626] }),
+      E('ql2', 'kern', 'q', { ta: 470, lp: [492, 676] }),
+      E('kl2', 'kern', 'k', { ta: 690, lp: [712, 676] }),
+      E('cv', 'kern', 'v {{B,S,96,128}}', { ta: 910, lp: [910, 626] }),
+      E('alpha', 'kern', 'α', { ta: 1130, lp: [1150, 680] }),
+      E('beta', 'kern', 'β {{B,S,96}}', { ta: 1350, lp: [1350, 626] }),
       E('kern', 'd1', '', { fa: 825 }),
       E('d1', 'd2', ''), E('d2', 'd3', 'v̂'), E('d3', 'd4', 'δ {{B,96,128}}'), E('d4', 'd5', ''),
       E('st', 'd1', 'S<sub>t−1</sub>', { cls: 'dash', f: [0.5, 0], t: [0, 0.5], lp: [460, 841] }),
@@ -164,7 +164,7 @@
       N('b6', 1675, 813, 390, 58, 'mm', lbl('O = P · V', '{{B,S,96,L}} · {{B,L,96,128}} → {{B,S,96,128}}'), { v: 'prefill' }),
       NX('bnote', 1480, 885, 390, 60, 'note', 'Prefill: each latent is expanded once and the layer runs ordinary causal attention (FlashAttention, V padded to 192). Decode uses the absorbed path on the left.', { v: 'prefill' }),
       N('mg', 1675, 1010, 340, 70, 'gemm', lbl('W<sub>G</sub> · g_proj · output gate', 'W [7168 × 12288] bf16', '88.1M params')),
-      NX('mnote', 1480, 1110, 410, 120, 'note', '<b>NoPE.</b> The 64 “rope” dims are still there: a per-head query part q<sub>r</sub> and one key part k<sub>r</sub> shared by all heads. They are simply never rotated. Positions come from the KDA layers, so a cached row never has to be re-rotated and the context can grow to 1M without any rescaling trick.'),
+      NX('mnote', 1692, 1100, 215, 215, 'note', '<b>NoPE.</b> The 64 “rope” dims are still there: a per-head query part q<sub>r</sub> and one key part k<sub>r</sub> shared by all heads. They are simply never rotated. Positions come from the KDA layers, so a cached row never has to be re-rotated and the context can grow to 1M without any rescaling trick.'),
     ];
     const groups = [
       G('g_mla', 200, 330, 1720, 1240, 'Gated Multi-head Latent Attention · 96 heads · NoPE · cache = 512-dim latent + 64-dim shared key · sigmoid output gate'),
@@ -200,7 +200,7 @@
       E('kvc', 'b1', 'c<sub>KV</sub> {{B,L,512}}', { cls: 'dash', f: [1, 0.19], t: [0, 0.5], pts: [[1440, 660], [1440, 459]], lp: [1440, 560] }),
       E('b1', 'b2'), E('b2', 'b3'), E('b3', 'b4'), E('b4', 'b5'), E('b5', 'b6'),
       E('b6', 'flat', 'O {{B,S,96,128}}', { cls: 'dash', f: [0, 0.5], t: [1, 0.5], pts: [[1440, 842], [1440, 1335]], lp: [1200, 1335] }),
-      E('mg', 'gmul', 'g {{B,S,12288}}', { f: [0.5, 1], t: [1, 0.5], pts: [[1675, 1414]], lp: [1675, 1300] }),
+      E('mg', 'gmul', 'g {{B,S,12288}}', { f: [0.5, 1], t: [1, 0.5], pts: [[1675, 1414]], lp: [1675, 1360] }),
     ];
     return { nodes, groups, edges };
   }
@@ -232,19 +232,20 @@
       N('r5', 485, 2091, 470, 66, 'route', lbl('w = s[idx] / Σ s[idx] &nbsp;(× 1.0)', 'unbiased scores, renormalized: the 16 weights sum to 1')),
       NX('rnote', 250, 2175, 470, 86, 'note', 'No expert groups (n_group = 1). The bias e was set during training by Quantile Balancing and is frozen; it only decides which experts are picked. In production the router GEMM is fused with the latent down-projection. The Router lab tab runs this step by step.'),
       // shared experts
-      N('s1', 1565, 1820, 190, 70, 'gemm', lbl('gate_proj', '[7168 × 6144] bf16')),
-      N('s3', 1775, 1820, 190, 70, 'gemm', lbl('up_proj', '[7168 × 6144] bf16')),
-      N('sact', 1670, 1935, 240, 46, 'op', lbl('SiTU-GLU(a, b)')),
-      N('s2', 1670, 2025, 300, 70, 'gemm', lbl('down_proj', '[6144 × 7168] bf16')),
-      NX('snote', 1475, 2105, 400, 58, 'note', 'Two shared experts fused into one 6,144-wide FFN on the full-width input. Every token, weight 1 · 132.1M params.'),
+      N('s1', 1565, 2120, 190, 70, 'gemm', lbl('gate_proj', '[7168 × 6144] bf16')),
+      N('s3', 1775, 2120, 190, 70, 'gemm', lbl('up_proj', '[7168 × 6144] bf16')),
+      N('sact', 1670, 2230, 240, 46, 'op', lbl('SiTU-GLU(a, b)')),
+      N('s2', 1670, 2310, 300, 70, 'gemm', lbl('down_proj', '[6144 × 7168] bf16')),
+      NX('snote', 1475, 2390, 180, 46, 'note', 'Two shared experts fused into one 6,144-wide FFN.'),
+      NX('snote2', 1685, 2390, 185, 46, 'note', 'Full-width input, every token, weight 1 · 132.1M params.'),
     ];
-    if (withDenseNote) nodes.push(NX('dnote', 1475, 2215, 400, 100, 'note', '<b>Layer 0</b> has a dense FFN in place of all of this: SiTU-GLU 7168 → 33,792 → 7168, 726.7M parameters, every token. It is the only dense FFN in the model.'));
+    if (withDenseNote) nodes.push(NX('dnote', 1690, 2475, 200, 130, 'note', '<b>Layer 0</b> has a dense FFN in place of all of this: SiTU-GLU 7168 → 33,792 → 7168, 726.7M parameters, every token. It is the only dense FFN in the model.'));
     nodes.push(N('plus2', 825, 2890, 36, 36, 'plus', '+'));
     const groups = [
       G('g_moe', 200, 1660, 1720, 1160, 'Latent MoE · 896 routed experts (top-16) work in a 3,584-wide latent + 2 shared experts · layers 1–92'),
       G('g_router', 230, 1772, 510, 500, 'Router detail · on the full 7168-wide input', { dashed: true }),
       G('g_exp', 840, 2075, 480, 370, 'Routed expert i (one of 896) · in the latent', { dashed: true }),
-      G('g_shared', 1460, 1772, 420, 400, 'Shared experts (always on)', { dashed: true }),
+      G('g_shared', 1460, 2075, 420, 370, 'Shared experts (always on)', { dashed: true }),
     ];
     const edges = [
       E('n2', 'v0', 'x {{B,S,7168}}', { pts: [[825, 1640], [1080, 1640]], lp: [955, 1640] }),
@@ -265,10 +266,10 @@
       E('lu', 'F', 'y<sub>routed</sub> {{T,7168}}'),
       E('v0', 's1', '{{T,7168}}', { f: [1, 0.5], pts: [[1565, 1723]], lp: [1480, 1723] }),
       E('v0', 's3', '', { f: [1, 0.5], pts: [[1775, 1723]] }),
-      E('s1', 'sact', 'a {{T,6144}}', { ta: 1598, lp: [1508, 1912] }),
-      E('s3', 'sact', 'b {{T,6144}}', { ta: 1742, lp: [1832, 1912] }),
+      E('s1', 'sact', 'a {{T,6144}}', { ta: 1598, lp: [1508, 2205] }),
+      E('s3', 'sact', 'b {{T,6144}}', { ta: 1742, lp: [1832, 2205] }),
       E('sact', 's2', '{{T,6144}}'),
-      E('s2', 'F', 'y<sub>shared</sub> {{T,7168}}', { t: [1, 0.5], pts: [[1670, 2773]], lp: [1670, 2560] }),
+      E('s2', 'F', 'y<sub>shared</sub> {{T,7168}}', { t: [1, 0.5], pts: [[1670, 2773]], lp: [1670, 2690] }),
       E('r1', 'r2'), E('r2', 'r3'), E('r3', 'r4'), E('r4', 'r5'),
       E('F', 'plus2', 'm {{B,S,7168}}', { pts: [[1080, 2867], [825, 2867]], lp: [955, 2867] }),
     ];
