@@ -20,7 +20,7 @@
   const ctxOf = (B, S, L) => ({ B, S, L, T: B * S, mode: S === 1 ? 'decode' : 'prefill' });
   const tile = (v, k, d) => '<div class="stat"><div class="v">' + v + '</div><div class="k">' + k + '</div>' + (d ? '<div class="d">' + d + '</div>' : '') + '</div>';
   const logspace = (a, b, n) => d3.range(0, n + 1).map(i => Math.exp(Math.log(a) + i / n * (Math.log(b) - Math.log(a))));
-  const fmtL = d3.format('~s');
+  const fmtL = v => (v >= 1048576 ? v / 1048576 + 'M' : v >= 1024 ? v / 1024 + 'K' : String(v));
   const pct = (x, d) => (x * 100).toFixed(d == null ? 1 : d) + '%';
   const TITLES = { dw1: 'Dense FFN gate_proj (layer 0)', dw3: 'Dense FFN up_proj (layer 0)', dact: 'Dense SiTU-GLU (layer 0)', dw2: 'Dense FFN down_proj (layer 0)' };
   const titleOf = id => (G.info[id] && G.info[id].title) || TITLES[id] || id;
@@ -720,7 +720,7 @@
         vline(mem, xm(xover));
         mem.body.append('text').attr('x', xm(xover) + 6).attr('y', mem.H - mem.m.b - 8).style('font-size', '10.5px').text('equal at L ≈ ' + F.int(xover));
         mem.body.append('circle').attr('cx', xm(Lc)).attr('cy', y(kvL(Lc))).attr('r', 5).style('fill', 'var(--mm-s)');
-        mem.body.append('text').attr('x', Math.min(xm(Lc) + 8, mem.W - 150)).attr('y', y(kvL(Lc)) + 18).attr('class', 'mono lbl').style('font-size', '11px')
+        mem.body.append('text').attr('x', Math.min(xm(Lc) + 8, mem.W - 222)).attr('y', y(kvL(Lc)) + 18).attr('class', 'mono lbl').style('font-size', '11px')
           .text('L = ' + F.int(c.L) + ': ' + F.si(kvL(c.L), 'B') + (kvL(c.L) > stL() ? ' (' + (kvL(c.L) / stL()).toFixed(1) + '× KDA)' : ''));
       }
       {
@@ -744,7 +744,7 @@
           fl.body.append('text').attr('x', xf(lo) + 6).attr('y', fl.H - fl.m.b - 8).style('font-size', '10.5px').text('equal at L ≈ ' + F.int(lo));
         }
         fl.body.append('circle').attr('cx', xf(Lc)).attr('cy', y(mla(Lc))).attr('r', 5).style('fill', 'var(--mm-s)');
-        fl.body.append('text').attr('x', Math.min(xf(Lc) + 8, fl.W - 150)).attr('y', y(mla(Lc)) + 18).attr('class', 'mono lbl').style('font-size', '11px').text('L = ' + F.int(c.L) + ': ' + F.si(mla(c.L), 'FLOP'));
+        fl.body.append('text').attr('x', Math.min(xf(Lc) + 8, fl.W - 178)).attr('y', y(mla(Lc)) + 18).attr('class', 'mono lbl').style('font-size', '11px').text('L = ' + F.int(c.L) + ': ' + F.si(mla(c.L), 'FLOP'));
       }
     }
     ctl.go(-1, false);
@@ -1154,7 +1154,7 @@
         ['K3 hybrid (bf16 latent)', L => M.cacheBytes(c.B, L), 'var(--mem-s)', null],
         ['K3 hybrid, FP8 latent', L => c.B * L * C.kvBytesTok / 2 + M.stateBytes(c.B), 'var(--blue)', '2 3'],
       ];
-      const y = d3.scaleLog().domain([M.stateBytes(c.B) * 0.5, S[0][1](C.maxPos) * 3]).range([H - m.b, m.t]);
+      const y = d3.scaleLog().domain([M.stateBytes(c.B) * 0.02, S[0][1](C.maxPos) * 3]).range([H - m.b, m.t]);
       gx.call(d3.axisBottom(x).tickValues(tickL).tickFormat(fmtL));
       gy.call(d3.axisLeft(y).tickValues(logTicks(y.domain()[0], y.domain()[1])).tickFormat(v => F.si(v, 'B')));
       body.selectAll('*').remove();
@@ -1167,8 +1167,9 @@
       const Lc = Math.max(1024, c.L);
       S.forEach((s, k) => {
         pathLine(body, Ls.map(L => [x(L), y(s[1](L))]), s[2], { dash: s[3] });
-        const lx = 300000;
-        body.append('text').attr('x', x(lx)).attr('y', y(s[1](lx)) + [-8, -8, -8, 17][k]).attr('text-anchor', 'end').attr('class', 'lbl').style('font-size', '11px').style('fill', s[2]).text(s[0]);
+        const ly = H - m.b - 26 - 14 * (S.length - 1 - k);      // legend in the clear space under the curves
+        body.append('line').attr('x1', W - m.r - 26).attr('x2', W - m.r - 4).attr('y1', ly - 4).attr('y2', ly - 4).style('stroke', s[2]).style('stroke-width', 2.5).style('stroke-dasharray', s[3]);
+        body.append('text').attr('x', W - m.r - 32).attr('y', ly).attr('text-anchor', 'end').attr('class', 'lbl').style('font-size', '11px').style('fill', s[2]).text(s[0]);
         body.append('circle').attr('cx', x(Lc)).attr('cy', y(s[1](Lc))).attr('r', 4).style('fill', s[2]);
       });
       body.append('text').attr('x', W - m.r - 4).attr('y', H - m.b - 8).attr('text-anchor', 'end').attr('class', 'mono lbl').style('font-size', '11px').text('K3: ' + F.si(M.cacheBytes(c.B, c.L), 'B') + ' at L = ' + F.int(c.L));
@@ -1195,11 +1196,11 @@
       for (let i = 0; i < 50; i++) { const md = Math.sqrt(lo * hi); if (mlaCore(md) < gem(md)) lo = md; else hi = md; }
       vline(fl, x(lo));
       body.append('text').attr('x', x(lo) - 6).attr('y', H - m.b - 8).attr('text-anchor', 'end').style('font-size', '10.5px').text('attention = GEMMs at L ≈ ' + F.int(lo));
-      body.append('text').attr('x', W - m.r).attr('y', y(gem(C.maxPos)) + 18).attr('text-anchor', 'end').attr('class', 'mono').style('font-size', '10.5px')
+      body.append('text').attr('x', W - m.r).attr('y', y(kdaCore) - 12).attr('text-anchor', 'end').attr('class', 'mono').style('font-size', '10.5px')
         .text('1M: ' + F.si(mlaCore(C.maxPos), 'FLOP') + ' attention vs ' + F.si(gem(C.maxPos), 'FLOP') + ' GEMMs');
       const Lc = Math.max(1024, c.L);
       body.append('circle').attr('cx', x(Lc)).attr('cy', y(tot(Lc))).attr('r', 5).style('fill', 'var(--ink)');
-      body.append('text').attr('x', Math.min(x(Lc) + 8, W - 120)).attr('y', y(tot(Lc)) + 30).attr('class', 'mono lbl').style('font-size', '11px').text(F.si(tot(Lc), 'FLOP'));
+      body.append('text').attr('x', Math.min(x(Lc) - 4, W - 90)).attr('y', y(tot(Lc)) - 14).attr('class', 'mono lbl').style('font-size', '11px').text(F.si(tot(Lc), 'FLOP'));
       hoverLog(fl, x, () => S.map(s => [s[0], s[1], s[2], 'FLOP']), 'L');
     }
     function byChart(c) {

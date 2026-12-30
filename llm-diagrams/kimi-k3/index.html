@@ -110,6 +110,11 @@
         </div>
 
         <div class="card">
+          <h2>Kimi K3 or Kimi K3.1?</h2>
+          <p>Kimi K3.1 Pro is this model trained further, with one change in architecture: its 24 attention layers read at most 2,048 chosen tokens instead of the whole context. <a href="../kimi-k3.1/#tab=vs">Compare the two →</a></p>
+        </div>
+
+        <div class="card">
           <h2>Tabs</h2>
           <ul>
             <li><b>Model</b>: embedding, the optional vision encoder, the 23 repeating groups of three KDA layers and one MLA layer, the extra MLA layer 92, the output AttnRes, the LM head and the decode loop, with the cache and the full layer schedule.</li>
@@ -175,7 +180,7 @@
             <li><a href="https://github.com/fla-org/flash-linear-attention/tree/main/fla/ops/kda" target="_blank" rel="noopener">flash-linear-attention KDA kernels</a> (chunk_kda, fused_recurrent_kda, the gate functions).</li>
             <li>Serving recipes: <a href="https://recipes.vllm.ai/moonshotai/Kimi-K3" target="_blank" rel="noopener">vLLM</a>, <a href="https://docs.sglang.io/cookbook/autoregressive/Moonshotai/Kimi-K3" target="_blank" rel="noopener">SGLang</a>, and <a href="https://huggingface.co/nvidia/Kimi-K3-NVFP4" target="_blank" rel="noopener">nvidia/Kimi-K3-NVFP4</a>.</li>
           </ul>
-          <p class="muted small">Known simplifications and caveats: costs ignore parallelism and communication time; expert weight traffic assumes uniform routing; the labs use simulated scores, not the real checkpoint. Parameter counts (2,779,931,837,184 with vision; 104,189,614,848 used per token without the input embedding and vision, as the report counts) are computed from the checkpoint shapes and match the report. The report mentions one pre-trained MTP layer (used as an EAGLE-3 draft), but the released config has none and the checkpoint holds no MTP weights, so it is not drawn. The checkpoint stores A_log as [128] (96 values plus 32 zeros) while the reference code expects [96]. The repository now points to a newer Kimi-K3.1-Pro, which this page does not cover.</p>
+          <p class="muted small">Known simplifications and caveats: costs ignore parallelism and communication time; expert weight traffic assumes uniform routing; the labs use simulated scores, not the real checkpoint. Parameter counts (2,779,931,837,184 with vision; 104,189,614,848 used per token without the input embedding and vision, as the report counts) are computed from the checkpoint shapes and match the report. The report mentions one pre-trained MTP layer (used as an EAGLE-3 draft), but the released config has none and the checkpoint holds no MTP weights, so it is not drawn. The checkpoint stores A_log as [128] (96 values plus 32 zeros) while the reference code expects [96]. Moonshot has since released Kimi K3.1 Pro, which has <a href="../kimi-k3.1/">its own page</a>.</p>
         </div>
       </div>
     </section>
@@ -185,8 +190,8 @@
 
 <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
 <script src="model.js?v=2"></script>
-<script src="graph.js?v=3"></script>
-<script src="labs.js?v=2"></script>
+<script src="graph.js?v=4"></script>
+<script src="labs.js?v=3"></script>
 <script src="app.js?v=2"></script>
 </body>
 </html>

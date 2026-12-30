@@ -335,7 +335,7 @@
       N('next', 420, 1175, 420, 40, 'io', 'next token id {{B}}'),
       NX('kvbank', 710, 300, 360, 240, 'mem', cacheLabel),
       NX('depth', 710, 575, 360, 170, 'route', lbl('AttnRes depth blocks · per token, never cached', 'b<sub>0</sub> = embedding', 'b<sub>1</sub> … b<sub>7</sub> = sums of layers 0–11, 12–23, …, 72–83', 'plus the running partial sum p of layers 84–92', 'every sublayer reads them; nothing is kept between steps')),
-      NX('sched', 1110, 300, 440, 215, 'note', schedHTML()),
+      NX('sched', 1110, 300, 440, 235, 'note', schedHTML()),
     ];
     const groups = [G('g_blk', 180, 290, 480, 280, 'Repeated 23 × · layers 4j … 4j+3 (j = 0 … 22)')];
     const edges = [
@@ -1116,9 +1116,9 @@
 
   const headline = { overview: 'Kimi K3 at a glance', kda: 'Kimi Delta Attention layer', mla: 'Gated MLA layer' };
   const intro = {
-    overview: 'Kimi K3 is Moonshot AI’s 2.8-trillion-parameter model, of which 104B are used for each token, with native vision and a 1M-token context. Three ideas set it apart: a hybrid token mixer (69 Kimi Delta Attention layers with a fixed-size memory, 24 gated latent-attention layers with a KV cache, and no positional encoding anywhere), Attention Residuals in place of the residual stream, and a latent MoE whose 896 experts run in MXFP4. Click a block for its description, shapes and cost; double-click a layer stack to open it.',
+    overview: 'Kimi K3 is Moonshot AI’s 2.8-trillion-parameter model, of which 104B are used for each token, with native vision and a 1M-token context. Three ideas set it apart: a hybrid token mixer (69 Kimi Delta Attention layers with a fixed-size memory, 24 gated latent-attention layers with a KV cache, and no positional encoding anywhere), Attention Residuals in place of the residual stream, and a latent MoE whose 896 experts run in MXFP4. <a href="../kimi-k3.1/#tab=vs">See what changed in Kimi K3.1 →</a> Click a block for its description, shapes and cost; double-click a layer stack to open it.',
     kda: 'One KDA layer, the layout of 69 of the 93 layers (0, 1, 2, 4, 5, 6, …). On top, Attention Residuals pick the layer’s input from the depth blocks; then Kimi Delta Attention mixes tokens through a 128 × 128 memory per head; a second AttnRes feeds the latent MoE. Every arrow carries its tensor shape; switch Shapes to Numbers to see the sizes for the current batch and context.',
-    mla: 'One gated MLA layer, the layout of layers 3, 7, …, 91 and 92. Multi-head latent attention with 96 heads, no positional encoding and a sigmoid output gate; decode uses the absorbed form on the latent cache, prefill expands keys and values (flip Phase to compare). The AttnRes skeleton and the latent MoE are identical to the KDA layer.',
+    mla: 'One gated MLA layer, the layout of layers 3, 7, …, 91 and 92. Multi-head latent attention with 96 heads, no positional encoding and a sigmoid output gate; decode uses the absorbed form on the latent cache, prefill expands keys and values (flip Phase to compare). The AttnRes skeleton and the latent MoE are identical to the KDA layer. These are the 24 layers that Kimi K3.1 changed: it attends to at most 2,048 chosen tokens instead of all of them. <a href="../kimi-k3.1/#tab=vs">See what changed in Kimi K3.1 →</a>',
   };
   function tiles(v, c) {
     if (v === 'overview') {
